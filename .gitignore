@@ -221,3 +221,24 @@ __marimo__/
 
 # Streamlit
 .streamlit/secrets.toml
+
+# ===== team2 PACS 프로젝트 추가 규칙 =====
+# 비밀값 (절대 올리지 않음)
+.env
+.streamlit/secrets.toml
+*firebase-adminsdk*.json
+*serviceAccount*.json
+firebase-key*.json
+secrets/
+
+# 데이터 (저장소 밖에 두지만 실수 방지용)
+pacs_data/
+*.dcm
+*.csv
+# 알고리즘 비교 실험 결과 CSV는 저장소에 올림 (보고서용)
+!experiments/results/*.csv
+*.zip
+
+# 개인 편집 도구 설정
+.idea/
+.vscode/
