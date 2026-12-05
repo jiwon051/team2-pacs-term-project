@@ -1,0 +1,154 @@
+"""환경 변수와 코드 값 상수를 한 곳에 모은다.
+
+필드 이름·코드 값은 데이터 명세서, 계산 상수는 계산·처리 규칙을 따른다.
+화면·계산 코드에는 숫자나 코드 문자열을 직접 쓰지 말고 여기 상수를 가져다 쓴다.
+"""
+
+import os
+from datetime import timedelta, timezone
+from pathlib import Path
+
+from dotenv import load_dotenv
+
+load_dotenv()
+
+# ---------------------------------------------------------------------------
+# 환경 변수 (.env)
+# ---------------------------------------------------------------------------
+PACS_DATA_DIR = Path(os.getenv("PACS_DATA_DIR", ""))
+FIREBASE_CREDENTIALS = os.getenv("FIREBASE_CREDENTIALS", "")
+FIREBASE_WEB_API_KEY = os.getenv("FIREBASE_WEB_API_KEY", "")
+
+# 영상 폴더 (PACS_DATA_DIR 기준 상대 경로)
+ORIGINALS_DIR = "originals"
+VIEWS_DIR = "views"
+RESULTS_DIR = "results"
+MODELS_DIR = "models"
+
+# ---------------------------------------------------------------------------
+# 역할
+# ---------------------------------------------------------------------------
+ROLE_STUDENT = "student"
+ROLE_INSTRUCTOR = "instructor"
+ROLES = (ROLE_STUDENT, ROLE_INSTRUCTOR)
+ROLE_NAMES = {ROLE_STUDENT: "실습생", ROLE_INSTRUCTOR: "지도자"}
+
+# ---------------------------------------------------------------------------
+# 상태
+# ---------------------------------------------------------------------------
+# 케이스 단위 (cases.status)
+CASE_PENDING_ANSWER = "pending_answer"
+CASE_READY = "ready"
+
+# 배정 단위 (assignments.status)
+ASSIGNED = "assigned"
+IN_REVIEW = "in_review"
+GRADED = "graded"
+FEEDBACK_DONE = "feedback_done"
+CANCELLED = "cancelled"
+
+# 화면에 보이는 이름과 배지 색 (화면 명세서 4.3)
+STATUS_NAMES = {
+    CASE_PENDING_ANSWER: "정답 대기",
+    CASE_READY: "접수",
+    ASSIGNED: "배정",
+    IN_REVIEW: "판독 중",
+    GRADED: "채점 완료",
+    FEEDBACK_DONE: "피드백 완료",
+    CANCELLED: "취소됨",
+}
+STATUS_COLORS = {
+    CASE_PENDING_ANSWER: "yellow",
+    CASE_READY: "gray",
+    ASSIGNED: "gray",
+    IN_REVIEW: "blue",
+    GRADED: "green",
+    FEEDBACK_DONE: "violet",
+    CANCELLED: "red",
+}
+
+# ---------------------------------------------------------------------------
+# 판단
+# ---------------------------------------------------------------------------
+LABEL_NORMAL = "normal"
+LABEL_PNEUMONIA = "pneumonia"
+LABELS = (LABEL_NORMAL, LABEL_PNEUMONIA)
+LABEL_NAMES = {LABEL_NORMAL: "정상", LABEL_PNEUMONIA: "폐렴 의심"}
+
+# ---------------------------------------------------------------------------
+# 구역 (환자 기준 우·좌 × 상·중·하). 저장할 때 늘 이 순서로 정렬한다.
+# ---------------------------------------------------------------------------
+ZONES = ("RU", "RM", "RL", "LU", "LM", "LL")
+ZONE_NAMES = {
+    "RU": "우상",
+    "RM": "우중",
+    "RL": "우하",
+    "LU": "좌상",
+    "LM": "좌중",
+    "LL": "좌하",
+}
+# 박스 넓이 중 이 비율 이상이 들어간 칸을 구역으로 인정한다 (계산·처리 규칙 4장)
+ZONE_MIN_RATIO = 0.25
+
+# ---------------------------------------------------------------------------
+# 영상처리 (계산·처리 규칙 7.2)
+# ---------------------------------------------------------------------------
+ALGO_CLAHE = "clahe"
+ALGO_MEDIAN = "median"
+ALGO_OTSU = "otsu"
+ALGO_CANNY = "canny"
+ALGORITHMS = (ALGO_CLAHE, ALGO_MEDIAN, ALGO_OTSU, ALGO_CANNY)
+ALGORITHM_NAMES = {
+    ALGO_CLAHE: "CLAHE",
+    ALGO_MEDIAN: "Median",
+    ALGO_OTSU: "Otsu",
+    ALGO_CANNY: "Canny",
+}
+
+# 파라미터별 허용 값과 기본값
+PROCESSING_PARAMS = {
+    ALGO_CLAHE: {
+        "clip_limit": {"values": [1.0, 1.5, 2.0, 2.5, 3.0, 3.5, 4.0], "default": 2.0},
+        "tile": {"values": [4, 8, 16], "default": 8},
+    },
+    ALGO_MEDIAN: {
+        "kernel": {"values": [3, 5, 7], "default": 3},
+    },
+    ALGO_OTSU: {
+        "blur": {"values": [0, 3, 5, 7], "default": 0},
+    },
+    ALGO_CANNY: {
+        "low": {"min": 0, "max": 255, "default": 50},
+        "high": {"min": 0, "max": 255, "default": 150},
+        "sigma": {"values": [0.0, 0.5, 1.0, 1.5, 2.0, 2.5, 3.0], "default": 1.0},
+    },
+}
+
+# 처리 함수 버전 (processing_logs.version). 함수 동작을 고치면 올린다.
+PROCESSING_VERSION = "1.0"
+
+# ---------------------------------------------------------------------------
+# 업로드 (계산·처리 규칙 2장)
+# ---------------------------------------------------------------------------
+MAX_UPLOAD_MB = 20
+
+# ---------------------------------------------------------------------------
+# AI (계산·처리 규칙 11~14장)
+# ---------------------------------------------------------------------------
+MODEL_NAME = "YOLOv8s RSNA Pneumonia"
+MODEL_REPO = "jayanthapoojary1989/rsna-pneumonia-yolov8s"
+MODEL_FILE = "pytorch_yolov8_model.pt"
+MODEL_REVISION = "caf04c982fb24a988122f444c46a2960934b65b7"
+MODEL_SHA256 = "a514f8e1706dcb640198e84813372cd122c57d3fa47b993a9a7900d247dbae43"
+AI_INPUT_SIZE = 640
+AI_MIN_CONF = 0.1  # 추론할 때 받는 확신도 하한
+AI_THRESHOLD = None  # 미정: 임계값 실험(계산·처리 규칙 12.1) 결과로 정한다
+AI_DONE = "done"
+AI_FAILED = "failed"
+TORCH_THREADS = 2
+
+# ---------------------------------------------------------------------------
+# 시간 (화면 표시는 한국 시간)
+# ---------------------------------------------------------------------------
+KST = timezone(timedelta(hours=9))
+TIME_FORMAT = "%Y-%m-%d %H:%M"
