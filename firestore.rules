@@ -1,0 +1,9 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // 앱은 서버(firebase-admin)로만 DB에 접근하므로 브라우저 직접 접근은 전부 거절
+    match /{document=**} {
+      allow read, write: if false;
+    }
+  }
+}
