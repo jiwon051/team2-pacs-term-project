@@ -2,7 +2,7 @@
 
 초급프로젝트 2조 · 교육용 흉부 X-ray 판독 연습 PACS
 
-흉부 X-ray 케이스를 저장·검색·열람·처리·검토하는 교육용 웹 PACS 위에, 정답을 숨긴 채 판독하고 제출 즉시 판단과 위치를 자동 채점해 내 판독 · AI · 정답을 겹쳐 비교하는 판독 연습 기능을 제공합니다.
+흉부 X-ray 케이스를 저장·검색·열람·처리·검토하는 교육용 웹 PACS 위에, 정답을 숨긴 채 판독하고 제출 즉시 판단과 위치를 자동 채점해 내 판독 · AI · 정답을 겹쳐 비교하는 판독 연습 기능을 제공한다.
 
 > **공개 데이터를 기반으로 한 모의 사례·교육용이며, 실제 진단이 아님** (데이터: RSNA Pneumonia Detection)
 
@@ -10,12 +10,12 @@
 
 | 이름 | 학번 | GitHub | 담당 |
 |---|---|---|---|
-| | | | 저장소 기본 설정·JCloud 배포·로그인 화면·실습생 목록 화면·결과 표·시연 데이터, Median |
+| | | | 저장소 기본 설정·JCloud 배포·로그인 화면·실습생 목록 화면·결과 표·시연 데이터·AI 추론·임계값 실험, Median |
 | | | | Firebase 설정·DB 공통 모듈·권한·상태 전이·채점·판독 리포트·케이스 목록·배정, Otsu |
-| | | | DICOM 검사·변환·파일 저장·AI 추론·케이스 등록·정답 입력·피드백 대기·피드백 코멘트·완료 업무, Canny |
+| | | | DICOM 검사·변환·파일 저장·케이스 등록·정답 입력·피드백 대기·피드백 코멘트·완료 업무, Canny |
 | | | | 뷰어·영상처리·ROI·판독 화면·알고리즘 비교 실험, CLAHE |
 
-협업 규칙(브랜치·커밋·PR·리뷰)은 [CONTRIBUTING.md](CONTRIBUTING.md)를 따릅니다.
+협업 규칙(브랜치·커밋·PR·리뷰)은 [CONTRIBUTING.md](CONTRIBUTING.md)를 따른다.
 
 ## 기술 구성
 
@@ -49,46 +49,51 @@
 | Python | 3.12 (팀원 PC·JCloud 모두) | `python --version` |
 | Git | — | `git --version` |
 
-라이브러리 버전은 `requirements.txt` 에 고정합니다.
+라이브러리 버전은 `requirements.txt` 에 고정한다.
 
 ## 2. 설치
 
-가상환경을 만들어 그 안에서 설치·실행합니다.
+Python 3.12로 가상환경을 만들어 그 안에서 설치·실행한다.
 
 ```bash
-python -m venv .venv
-# Windows: .venv\Scripts\activate   /   macOS·Linux: source .venv/bin/activate
+# Windows
+py -3.12 -m venv .venv
+.venv\Scripts\activate
+
+# macOS·Linux
+python3.12 -m venv .venv
+source .venv/bin/activate
+
+python --version   # Python 3.12.x 인지 확인
 ```
 
-1. CPU 전용 torch를 먼저 설치합니다.
-   ```bash
-   pip install torch torchvision --index-url https://download.pytorch.org/whl/cpu
-   ```
-2. 나머지 라이브러리를 설치합니다.
+- `py -3.12` 에서 3.12를 찾을 수 없다고 나오면 python.org에서 Python 3.12를 설치한 뒤 다시 만든다.
+
+1. 라이브러리를 설치한다. `requirements.txt` 가 CPU 전용 torch 저장소를 함께 쓴다.
    ```bash
    pip install -r requirements.txt
    ```
-3. ultralytics가 함께 설치하는 화면용 OpenCV를 headless로 바꿉니다.
+2. ultralytics가 함께 설치하는 화면용 OpenCV를 headless로 바꾼다.
    ```bash
    pip uninstall -y opencv-python
    pip install opencv-python-headless==5.1.0.95
    ```
-4. `.env` 를 만듭니다 (3장).
+3. `.env` 를 만든다 (3장).
 
 ## 3. 환경 변수 설정 (.env)
 
-`.env.example`을 복사해 `.env`를 만들고 값을 채웁니다. `.env`는 저장소에 올리지 않습니다.
+`.env.example`을 복사해 `.env`를 만들고 값을 채운다. `.env`는 저장소에 올리지 않는다.
 
 ## 4. Firebase 설정
 
-1. [Firebase 콘솔](https://console.firebase.google.com)에서 프로젝트를 만듭니다.
-2. **Authentication** → 로그인 방법에서 **이메일/비밀번호**를 사용 설정합니다.
-3. **Firestore Database**를 만듭니다.
-4. Firestore의 **규칙** 탭에 저장소의 `firestore.rules` 내용을 붙여넣고 게시합니다. 브라우저에서의 직접 접근을 모두 거절하는 규칙이며, 앱은 서버(firebase-admin)를 통해서만 Firestore에 접근합니다.
-5. 프로젝트 설정 → **서비스 계정**에서 새 비공개 키(JSON)를 내려받아 **저장소 밖**에 두고, 그 경로를 `.env` 의 `FIREBASE_CREDENTIALS` 에 적습니다.
-6. 프로젝트 설정 → **일반**의 웹 API 키를 `.env` 의 `FIREBASE_WEB_API_KEY` 에 적습니다.
+1. [Firebase 콘솔](https://console.firebase.google.com)에서 프로젝트를 만든다.
+2. **Authentication** → 로그인 방법에서 **이메일/비밀번호**를 사용 설정한다.
+3. **Firestore Database**를 만든다.
+4. Firestore의 **규칙** 탭에 저장소의 `firestore.rules` 내용을 붙여넣고 게시한다. 브라우저에서의 직접 접근을 모두 거절하는 규칙이며, 앱은 서버(firebase-admin)를 통해서만 Firestore에 접근한다.
+5. 프로젝트 설정 → **서비스 계정**에서 새 비공개 키(JSON)를 내려받아 **저장소 밖**에 두고, 그 경로를 `.env` 의 `FIREBASE_CREDENTIALS` 에 적는다.
+6. 프로젝트 설정 → **일반**의 웹 API 키를 `.env` 의 `FIREBASE_WEB_API_KEY` 에 적는다.
 
-키 파일과 키 값은 저장소·Issue·PR에 절대 올리지 않습니다.
+키 파일과 키 값은 저장소·Issue·PR에 절대 올리지 않는다.
 
 ## 5. 로컬 실행
 
@@ -96,9 +101,9 @@ python -m venv .venv
 streamlit run app.py
 ```
 
-- 처음 실행할 때 AI 모델 파일을 Hugging Face에서 고정 커밋(`caf04c982fb24a988122f444c46a2960934b65b7`)으로 내려받아 `PACS_DATA_DIR/models/` 에 저장하고, 다음 실행부터는 저장된 파일을 씁니다. 모델 파일은 저장소에 넣지 않습니다.
-- 모델 파일의 SHA-256이 `a514f8e1706dcb640198e84813372cd122c57d3fa47b993a9a7900d247dbae43` 과 다르면 모델을 불러오지 않고, 케이스 등록 화면에 AI 실패 이유가 표시됩니다. 이때 `PACS_DATA_DIR/models/` 의 파일을 지우고 다시 실행합니다.
-- 사이드바 맨 아래에 지금 실행 중인 코드의 커밋 7자리가 표시됩니다.
+- 처음 실행할 때 AI 모델 파일을 Hugging Face에서 고정 커밋(`caf04c982fb24a988122f444c46a2960934b65b7`)으로 내려받아 `PACS_DATA_DIR/models/` 에 저장하고, 다음 실행부터는 저장된 파일을 쓴다. 모델 파일은 저장소에 넣지 않는다.
+- 모델 파일의 SHA-256이 `a514f8e1706dcb640198e84813372cd122c57d3fa47b993a9a7900d247dbae43` 과 다르면 모델을 불러오지 않고, 케이스 등록 화면에 AI 실패 이유가 표시된다. 이때 `PACS_DATA_DIR/models/` 의 파일을 지우고 다시 실행한다.
+- 사이드바 맨 아래에 지금 실행 중인 코드의 커밋 7자리가 표시된다.
 
 ## 6. 테스트 실행
 
@@ -115,10 +120,10 @@ pytest
 
 ## 7. 시연 데이터 준비
 
-1. Kaggle에 로그인하고 RSNA Pneumonia Detection Challenge 대회 규칙에 동의한 뒤 데이터를 내려받습니다.
-2. 시연용 30케이스(폐렴 의심 15 · 정상 15)는 정답이 공개된 `stage_2_train_images` 에서만 고릅니다.
-3. 원본 영상은 GitHub에 올리지 않습니다.
-4. 테스트 계정은 지도자 1 · 실습생 3이며, 비밀번호는 LMS 제출란에만 적습니다.
+1. Kaggle에 로그인하고 RSNA Pneumonia Detection Challenge 대회 규칙에 동의한 뒤 데이터를 내려받는다.
+2. 시연용 30케이스(폐렴 의심 15 · 정상 15)는 정답이 공개된 `stage_2_train_images` 에서만 고른다.
+3. 원본 영상은 GitHub에 올리지 않는다.
+4. 테스트 계정은 지도자 1 · 실습생 3이며, 비밀번호는 LMS 제출란에만 적는다.
 
 시드 스크립트가 만드는 시연 데이터
 
@@ -135,14 +140,14 @@ pytest
 
 ### 처음 설치
 
-1. JCloud 보안 그룹에서 8501 포트를 엽니다.
-2. 인스턴스에 접속해 저장소를 내려받고 2장 순서대로 가상환경과 라이브러리를 설치합니다.
-3. `.env` 를 만듭니다. `PACS_DATA_DIR=/home/ubuntu/pacs_data` 로 둡니다.
-4. 스왑(4GiB)과 서비스를 등록합니다.
+1. JCloud 보안 그룹에서 8501 포트를 연다.
+2. 인스턴스에 접속해 저장소를 내려받고 2장 순서대로 가상환경과 라이브러리를 설치한다.
+3. `.env` 를 만든다. `PACS_DATA_DIR=/home/ubuntu/pacs_data` 로 둔다.
+4. 스왑(4GiB)과 서비스를 등록한다.
    ```bash
    bash scripts/deploy/install_service.sh
    ```
-5. 브라우저에서 `http://<JCloud 주소>:8501` 로 접속해 로그인합니다. 사이드바의 커밋 7자리가 제출 기준 커밋과 같은지 확인합니다.
+5. 브라우저에서 `http://<JCloud 주소>:8501` 로 접속해 로그인한다. 사이드바의 커밋 7자리가 제출 기준 커밋과 같은지 확인한다.
 
 ### 코드 갱신
 
@@ -159,21 +164,21 @@ bash scripts/deploy/update.sh
 | 로그 보기 | `journalctl -u pacs -n 100` |
 | 메모리 확인 | `free -h` |
 
-- 서비스는 `Restart=always` 이고 부팅할 때 자동으로 켜집니다. 인스턴스를 재부팅해도 앱이 다시 실행됩니다.
+- 서비스는 `Restart=always` 이고 부팅할 때 자동으로 켜진다. 인스턴스를 재부팅해도 앱이 다시 실행된다.
 
 ### 복구
 
-1. 접속이 안 되면 `systemctl status pacs` 로 상태를 보고 `sudo systemctl restart pacs` 로 재시작합니다.
-2. 계속 실패하면 `journalctl -u pacs -n 100` 로 오류를 확인합니다.
-3. 인스턴스를 새로 만들어야 하면 "처음 설치"를 다시 하고, `PACS_DATA_DIR` 의 데이터를 옮기거나 7장 시연 데이터 준비를 다시 합니다.
+1. 접속이 안 되면 `systemctl status pacs` 로 상태를 보고 `sudo systemctl restart pacs` 로 재시작한다.
+2. 계속 실패하면 `journalctl -u pacs -n 100` 로 오류를 확인한다.
+3. 인스턴스를 새로 만들어야 하면 "처음 설치"를 다시 하고, `PACS_DATA_DIR` 의 데이터를 옮기거나 7장 시연 데이터 준비를 다시 한다.
 
 (작성 예정: `scripts/deploy/` 작성 후 세부 명령 확인)
 
 ## 9. 데이터 출처와 이용 조건
 
 - 데이터: RSNA Pneumonia Detection Challenge (Kaggle)
-- 이용 조건: 학술 연구·교육 및 비상업 목적으로 이용할 수 있으며, 출처를 표기해야 합니다.
-- 이 프로젝트: 수업용 · 비상업 · 교육 목적으로 사용합니다. 영상은 로그인한 사용자에게만 보이며, 영상·라벨 데이터는 저장소에 포함하지 않습니다.
+- 이용 조건: 학술 연구·교육 및 비상업 목적으로 이용할 수 있으며, 출처를 표기해야 한다.
+- 이 프로젝트: 수업용 · 비상업 · 교육 목적으로 사용한다. 영상은 로그인한 사용자에게만 보이며, 영상·라벨 데이터는 저장소에 포함하지 않는다.
 - 출처 표기 문구: (작성 예정: RSNA "Terms of Use and Attribution" 원문 확인 후 기재)
 
 ## 10. 외부 자료 활용
