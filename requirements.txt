@@ -1,4 +1,23 @@
-streamlit
-firebase-admin
-requests
-python-dotenv
+# 실행에 필요한 파이썬 라이브러리 (Python 3.12)
+# 설치 순서는 README "2. 설치"를 따른다. torch·torchvision(CPU 전용)은 먼저 따로 설치한다.
+
+# 화면·로그인·DB·테스트
+streamlit==1.68.0
+firebase-admin==7.8.0
+requests==2.34.2
+python-dotenv==1.2.4
+plotly==7.2.0
+pytest==9.2.0
+
+# 영상 처리
+numpy==2.5.4
+pillow==13.0.0
+pydicom==3.0.2
+# ultralytics가 함께 설치하는 opencv-python은 지우고 headless만 쓴다 (README "2. 설치" 3단계)
+opencv-python-headless==5.1.0.95
+
+# AI 검출 모델 (CPU 전용 torch는 README "2. 설치" 1단계에서 설치)
+torch==2.15.0+cpu
+torchvision==0.29.2+cpu
+ultralytics==8.4.226
+huggingface_hub==2.6.0
