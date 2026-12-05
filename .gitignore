@@ -221,3 +221,12 @@ __marimo__/
 
 # Streamlit
 .streamlit/secrets.toml
+
+# team2 PACS: 키·데이터는 올리지 않음
+secrets/
+*serviceAccountKey*.json
+*firebase-adminsdk*.json
+*.dcm
+cases30.csv
+pacs_data/
+*.zip
