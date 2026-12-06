@@ -229,10 +229,12 @@ __marimo__/
 *firebase-adminsdk*.json
 *serviceAccount*.json
 firebase-key*.json
+*.pem
 secrets/
 
 # 데이터 (저장소 밖에 두지만 실수 방지용)
 pacs_data/
+*.pt
 *.dcm
 *.csv
 # 알고리즘 비교 실험 결과 CSV는 저장소에 올림 (보고서용)
