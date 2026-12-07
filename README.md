@@ -76,7 +76,7 @@ python --version   # Python 3.12.x 인지 확인
 2. ultralytics가 함께 설치하는 화면용 OpenCV를 headless로 바꾼다.
    ```bash
    pip uninstall -y opencv-python
-   pip install opencv-python-headless==5.1.0.95
+   pip install --force-reinstall --no-deps opencv-python-headless==5.1.0.95
    ```
 3. `.env` 를 만든다 (3장).
 
