@@ -1,12 +1,58 @@
+# DB 접근 공통 모듈 (01 프로젝트 규칙서 9·10장, 03 상태·권한 규칙 8·9·11장)
+#
+# 모든 Firestore 읽기·쓰기는 이 파일을 거친다. 화면은 Firestore를 직접 다루지 않는다.
+#
+# 데이터 함수를 쓰는 규칙
+# 1. 공개 함수(화면이 부르는 함수)는 첫 인자로 요청 사용자 user({uid, role, ...})를 받고
+#    @db_function 을 붙인다. 두 번째 인자는 대상 ID(케이스 ID·배정 ID 등)로 둔다 (거절 기록에 쓰임).
+#    예외: 로그인할 때의 users/{uid} 조회는 user 없이 로그인한 본인 uid의 문서만 읽는다 (03 8장, A 구역).
+# 2. 검사는 역할 -> 담당 범위 -> 상태 순서로 pacs/status.py 의 check_* 함수로 한다.
+#    통과하지 못하면 PermissionDenied / InvalidState 를 그대로 던진다.
+# 3. 상태를 바꾸는 작업은 run_transaction 안에서 _get_in_tx 로 현재 상태를 다시 읽고,
+#    _set_status 로 상태와 상태 변경 이력을 함께 쓴다 (함께 저장하거나 함께 실패).
+# 4. 조회는 _query 로 조건 하나로만 한다. 정렬·나머지 걸러내기는 Python에서 한다 (복합 인덱스 금지).
+# 5. 밑줄(_)로 시작하는 함수는 이 파일 안에서만 쓴다. 권한 검사를 하지 않으므로 화면에서 부르지 않는다.
+# 6. 각자 자기 기능의 데이터 함수는 아래 자기 구역에만 쓴다.
+from __future__ import annotations
+
+import functools
+import logging
+from typing import Callable, Optional
+
 import firebase_admin
 from firebase_admin import credentials, firestore
+from google.cloud.firestore_v1.base_query import FieldFilter
 
 from pacs.config import FIREBASE_CREDENTIALS
+from pacs.status import InvalidState, PermissionDenied, check_transition, make_history
 
+logger = logging.getLogger("pacs.db")
+
+# 컬렉션 이름 (02 데이터 명세서 1.1)
+USERS = "users"
+CASES = "cases"
+ANSWER_KEYS = "answer_keys"
+ASSIGNMENTS = "assignments"
+ATTEMPTS = "attempts"
+FEEDBACK = "feedback"
+PROCESSING_LOGS = "processing_logs"
+AI_RESULTS = "ai_results"
+STATUS_HISTORY = "status_history"
+META = "meta"
+
+# 저장할 때 서버 시각을 넣는다 (01 규칙서 12장: Firestore 타임스탬프로 저장)
+SERVER_TIME = firestore.SERVER_TIMESTAMP
+
+# 테스트에서 가짜 DB로 바꿔 끼울 수 있게 모듈 변수로 둔다
 _db = None
+_transactional = firestore.transactional
 
 
+# ===========================================================================
+# 연결
+# ===========================================================================
 def get_db():
+    """Firestore 클라이언트를 돌려주고, 처음 부를 때 한 번만 Firebase에 접속한다."""
     global _db
     if _db is None:
         try:
@@ -15,3 +61,109 @@ def get_db():
             firebase_admin.initialize_app(credentials.Certificate(FIREBASE_CREDENTIALS))
         _db = firestore.client()
     return _db
+
+
+# ===========================================================================
+# 거절 기록 (03 9.2)
+# ===========================================================================
+def db_function(fn: Callable) -> Callable:
+    """공개 데이터 함수에 붙여, 거절되면 서버 콘솔에 기록하고 예외를 그대로 다시 던진다."""
+    # 기록 예: WARNING db.submit_attempt uid=stuA target=CXR-007_stuA InvalidState(이미 제출된 과제입니다.)
+    @functools.wraps(fn)
+    def wrapper(user, *args, **kwargs):
+        """원래 함수를 실행하고, PermissionDenied·InvalidState 는 기록한 뒤 다시 던진다."""
+        try:
+            return fn(user, *args, **kwargs)
+        except (PermissionDenied, InvalidState) as e:
+            uid = user.get("uid") if isinstance(user, dict) else None
+            target = args[0] if args else None
+            logger.warning(
+                "db.%s uid=%s target=%s %s(%s)",
+                fn.__name__, uid, target, type(e).__name__, e.message,
+            )
+            raise
+
+    return wrapper
+
+
+# ===========================================================================
+# 읽기 도우미 (권한 검사 없음. 공개 함수 안에서만 쓴다)
+# ===========================================================================
+def _to_dict(snap) -> Optional[dict]:
+    """문서 스냅샷을 dict로 바꾸고 문서 ID를 "id" 키로 넣는다. 문서가 없으면 None."""
+    if snap is None or not snap.exists:
+        return None
+    data = snap.to_dict() or {}
+    data["id"] = snap.id
+    return data
+
+
+def _ref(collection: str, doc_id: Optional[str] = None):
+    """문서 참조를 돌려준다. doc_id 가 없으면 자동 ID로 새 참조를 만든다."""
+    col = get_db().collection(collection)
+    return col.document(doc_id) if doc_id else col.document()
+
+
+def _get(collection: str, doc_id: str) -> Optional[dict]:
+    """문서 하나를 읽는다. 없으면 None (화면은 "항목을 찾을 수 없습니다." 표시, 03 9.1)."""
+    if not doc_id:
+        return None
+    return _to_dict(_ref(collection, doc_id).get())
+
+
+def _query(collection: str, field: str, value) -> list[dict]:
+    """조건 하나(field == value)로만 조회한다. 정렬·추가 거르기는 부른 쪽에서 Python으로 한다."""
+    docs = get_db().collection(collection).where(filter=FieldFilter(field, "==", value)).stream()
+    return [_to_dict(d) for d in docs]
+
+
+def _all(collection: str) -> list[dict]:
+    """컬렉션 전체 문서를 읽는다 (지도자 전체 조회용)."""
+    return [_to_dict(d) for d in get_db().collection(collection).stream()]
+
+
+# ===========================================================================
+# 트랜잭션 도우미 (03 11장, 05 16장)
+# ===========================================================================
+def run_transaction(fn: Callable, *args, **kwargs):
+    """fn(tx, *args, **kwargs) 를 하나의 트랜잭션으로 실행한다."""
+    # fn 안에서는 읽기를 모두 먼저 하고 쓰기를 나중에 한다 (Firestore 규칙).
+    # 예외가 나면 아무것도 저장되지 않는다. 충돌하면 Firestore가 fn 을 다시 실행한다.
+    tx = get_db().transaction()
+    return _transactional(fn)(tx, *args, **kwargs)
+
+
+def _get_in_tx(tx, ref) -> Optional[dict]:
+    """트랜잭션 안에서 문서를 다시 읽는다. 상태 검사는 반드시 이 값으로 한다."""
+    return _to_dict(ref.get(transaction=tx))
+
+
+def _set_status(tx, user: dict, ref, current: Optional[dict], to_status: str, fields: Optional[dict] = None) -> None:
+    """상태 변경과 상태 변경 이력(status_history)을 같은 트랜잭션에 쓴다 (03 11.2·12장)."""
+    # current: _get_in_tx 로 읽은 현재 문서 (새로 만들면 None). 전환표에 없으면 여기서도 거절한다.
+    from_status = current.get("status") if current else None
+    check_transition(user, from_status, to_status)
+    data = dict(fields or {})
+    data["status"] = to_status
+    if current is None:
+        tx.set(ref, data)
+    else:
+        tx.update(ref, data)
+    history = make_history(ref.id, from_status, to_status, user["uid"], SERVER_TIME)
+    tx.set(_ref(STATUS_HISTORY), history)
+
+
+# ===========================================================================
+# 데이터 함수. 각자 자기 구역에만 쓴다 (00 역할 분담 2.5)
+# ===========================================================================
+
+# === A 구역 === 로그인·사용자(users), 내 과제, 정답률·결과 표 조회, AI 결과(ai_results), 시연 데이터
+
+
+# === B 구역 === 케이스 목록·배정·배정 취소·재배정, 제출 트랜잭션(submit_attempt)·정답 잠금, 판독 리포트 조회
+
+
+# === C 구역 === 케이스 등록·번호표(meta/counters), 정답 확정·수정(answer_keys), 피드백 코멘트(feedback), 피드백 대기·완료 업무
+
+
+# === D 구역 === 과제 열기(배정 -> 판독 중), 임시 저장(draft), 처리 이력(processing_logs)
