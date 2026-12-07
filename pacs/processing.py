@@ -6,6 +6,7 @@
 
 from __future__ import annotations
 
+import cv2
 import numpy as np
 
 from pacs.config import (
@@ -99,7 +100,7 @@ def apply_clahe(image: np.ndarray, clip_limit: float, tile: int) -> np.ndarray:
 # ---------------------------------------------------------------------------
 def apply_median(image: np.ndarray, kernel: int) -> np.ndarray:
     """Median 필터로 잡음을 줄인다 (medianBlur(kernel))."""
-    raise NotImplementedError("Median 함수는 A가 채운다")
+    return cv2.medianBlur(image, kernel)
 
 
 # ---------------------------------------------------------------------------
