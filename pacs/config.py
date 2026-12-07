@@ -19,6 +19,10 @@ PACS_DATA_DIR = Path(os.getenv("PACS_DATA_DIR", ""))
 FIREBASE_CREDENTIALS = os.getenv("FIREBASE_CREDENTIALS", "")
 FIREBASE_WEB_API_KEY = os.getenv("FIREBASE_WEB_API_KEY", "")
 
+# 로그인 (Firebase Auth REST API)
+FIREBASE_SIGN_IN_URL = "https://identitytoolkit.googleapis.com/v1/accounts:signInWithPassword"
+AUTH_TIMEOUT_SEC = 10  # 로그인 요청 대기 시간(초)
+
 # 영상 폴더 (PACS_DATA_DIR 기준 상대 경로)
 ORIGINALS_DIR = "originals"
 VIEWS_DIR = "views"
