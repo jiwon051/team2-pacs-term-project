@@ -256,11 +256,11 @@ def run_inference(image: np.ndarray, case_id: str = "", threshold: float = AI_TH
 # ---------------------------------------------------------------------------
 # AI 결과 → 정답 입력칸 (계산·처리 규칙 13장)
 # ---------------------------------------------------------------------------
-def draft_from_ai(ai_result: Optional[dict], threshold: float = AI_THRESHOLD) -> Optional[dict]:
-    """[AI 초안 불러오기]: 임계값 이상 박스를 정수 {x, y, w, h, source} 줄과 판단으로 만든다. 초안이 없으면 None."""
+def draft_from_ai(ai_result: Optional[dict]) -> Optional[dict]:
+    """[AI 초안 불러오기]: 저장된 임계값 이상 박스를 정수 줄로, 판단은 저장된 ai_label 로 만든다. 초안이 없으면 None."""
     if not ai_result or ai_result.get("status") != AI_DONE:
         return None
-    kept = boxes_over_threshold(ai_result.get("boxes", []), threshold)
+    kept = boxes_over_threshold(ai_result.get("boxes", []), ai_result["threshold"])
     rows = []
     for n, b in enumerate(kept, start=1):
         rows.append({
@@ -270,8 +270,7 @@ def draft_from_ai(ai_result: Optional[dict], threshold: float = AI_THRESHOLD) ->
             "h": round_half_up(b["h"]),
             "source": SOURCE_AI.format(n=n),
         })
-    label = LABEL_PNEUMONIA if kept else LABEL_NORMAL
-    return {"label": label, "boxes": rows}
+    return {"label": ai_result["ai_label"], "boxes": rows}
 
 
 def _is_blank(value) -> bool:

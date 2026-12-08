@@ -115,15 +115,24 @@ def test_fill_added_source_nan():
 # AI 결과 → 정답 입력칸 (13.1)
 # ---------------------------------------------------------------------------
 def test_draft_from_done_result():
-    """임계값 이상 박스를 0.5 올림 정수로, 출처 AI 1·AI 2 로 채우고 판단은 pneumonia 로 한다."""
+    """임계값 이상 박스를 0.5 올림 정수로, 출처 AI 1·AI 2 로 채우고 판단은 저장된 ai_label 을 쓴다."""
     ai_result = {
         "status": AI_DONE,
+        "threshold": 0.2,
+        "ai_label": LABEL_PNEUMONIA,
         "boxes": [ai_box(199.5, 349.4, 200.0, 100.5, 0.45), ai_box(600, 700, 150, 150, 0.25), ai_box(1, 1, 1, 1, 0.1)],
     }
-    assert ai_model.draft_from_ai(ai_result, 0.2) == {
+    assert ai_model.draft_from_ai(ai_result) == {
         "label": LABEL_PNEUMONIA,
         "boxes": [row(200, 349, 200, 101, "AI 1"), row(600, 700, 150, 150, "AI 2")],
     }
+
+
+def test_draft_uses_saved_threshold(monkeypatch):
+    """지금 상수가 아니라 결과에 저장된 threshold 로 박스를 고른다."""
+    monkeypatch.setattr(ai_model, "AI_THRESHOLD", 0.9)
+    ai_result = {"status": AI_DONE, "threshold": 0.1, "ai_label": LABEL_PNEUMONIA, "boxes": THREE_BOXES}
+    assert len(ai_model.draft_from_ai(ai_result)["boxes"]) == 3
 
 
 @pytest.mark.parametrize("ai_result", [None, {"status": AI_FAILED, "boxes": [], "threshold": 0.1, "ai_label": LABEL_NORMAL}])
