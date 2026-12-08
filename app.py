@@ -95,17 +95,20 @@ def login_page() -> None:
     """S-01 로그인 화면: 이메일·비밀번호로 로그인하고 역할별 첫 화면으로 보낸다."""
     st.title(SERVICE_NAME)
 
+    notice_area = st.empty()  # 안내 자리. 폼을 제출했는지 안 뒤에 채운다.
     notice = take_login_notice()
     just_logged_out = st.session_state.pop(_LOGGED_OUT_KEY, False)
     if notice is None and not just_logged_out and opened_other_page():
         notice = MSG_NOT_LOGGED_IN
-    if notice:
-        st.error(notice)
 
     with st.form("login"):
         email = st.text_input("이메일")
         password = st.text_input("비밀번호", type="password")
         submitted = st.form_submit_button("로그인")
+
+    # 제출한 실행에서는 로그인 결과 문구만 보여 준다 (빨간 상자가 두 개 뜨지 않게).
+    if notice and not submitted:
+        notice_area.error(notice)
 
     if submitted:
         try:
