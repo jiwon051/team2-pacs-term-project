@@ -12,6 +12,7 @@ import streamlit as st
 
 from pacs import auth, db
 from pacs.config import ROLE_INSTRUCTOR, ROLE_NAMES, ROLE_STUDENT
+from pacs.status import MSG_NOT_LOGGED_IN
 from ui.common import take_login_notice
 
 APP_DIR = Path(__file__).resolve().parent
@@ -84,7 +85,8 @@ def opened_other_page() -> bool:
     """주소가 첫 화면이 아닌 다른 페이지를 가리키는지 확인한다."""
     try:
         path = urlparse(st.context.url or "").path
-    except Exception:
+    except ValueError as e:
+        logging.getLogger(__name__).warning("app.opened_other_page 주소 읽기 실패: %s", type(e).__name__)
         return False
     return path.strip("/") != ""
 
@@ -96,7 +98,7 @@ def login_page() -> None:
     notice = take_login_notice()
     just_logged_out = st.session_state.pop(_LOGGED_OUT_KEY, False)
     if notice is None and not just_logged_out and opened_other_page():
-        notice = auth_required_message()
+        notice = MSG_NOT_LOGGED_IN
     if notice:
         st.error(notice)
 
@@ -116,13 +118,6 @@ def login_page() -> None:
             st.rerun()
 
     show_footer(st)
-
-
-def auth_required_message() -> str:
-    """비로그인 접근 안내 문구를 돌려준다."""
-    from pacs.status import MSG_NOT_LOGGED_IN
-
-    return MSG_NOT_LOGGED_IN
 
 
 def home_page_fallback() -> None:
