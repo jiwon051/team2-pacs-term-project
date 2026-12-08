@@ -147,6 +147,7 @@ class FakeModel:
 
     def predict(self, image, **kwargs):
         """정해 둔 결과를 돌려주거나, error가 있으면 던진다."""
+        assert ai_model._predict_lock.locked()  # 동시 추론 잠금 안에서만 부른다
         if self.error:
             raise self.error
         assert image.ndim == 3  # 흑백을 3채널로 바꿔 넣는다

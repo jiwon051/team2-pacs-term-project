@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import hashlib
 import logging
+import threading
 import time
 from datetime import datetime, timezone
 from pathlib import Path
@@ -51,6 +52,9 @@ SOURCE_ADDED = "추가"
 
 # ai_results.version 에 저장하는 고정 커밋 앞 7자리
 MODEL_VERSION = MODEL_REVISION[:7]
+
+# 캐시된 모델 하나를 모든 세션이 같이 쓰므로 추론은 한 번에 하나씩 한다
+_predict_lock = threading.Lock()
 
 
 class ModelError(Exception):
@@ -200,7 +204,8 @@ def _predict(model, image: np.ndarray) -> list[dict]:
     import cv2
 
     bgr = cv2.cvtColor(image, cv2.COLOR_GRAY2BGR)
-    results = model.predict(bgr, conf=AI_MIN_CONF, imgsz=AI_INPUT_SIZE, verbose=False)
+    with _predict_lock:
+        results = model.predict(bgr, conf=AI_MIN_CONF, imgsz=AI_INPUT_SIZE, verbose=False)
     boxes = []
     for r in results:
         xywh = r.boxes.xywh.tolist()
