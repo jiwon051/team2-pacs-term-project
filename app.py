@@ -150,7 +150,7 @@ def show_sidebar(user: dict, pages: list[tuple[st.Page, bool]]) -> None:
             if in_menu:
                 st.page_link(page)
         if st.button("로그아웃"):
-            auth.logout(st.session_state)
+            auth.logout(st.session_state)  # 세션 전체를 비운다
             st.session_state[_LOGGED_OUT_KEY] = True
             st.rerun()
         show_footer(st.sidebar)

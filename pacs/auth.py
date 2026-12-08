@@ -138,5 +138,5 @@ def current_user(state: MutableMapping) -> Optional[dict]:
 
 
 def logout(state: MutableMapping) -> None:
-    """세션에서 로그인 정보를 지운다."""
-    state.pop(_SESSION_KEY, None)
+    """세션 값을 모두 지운다 (로그인 정보와 이전 사용자의 입력값까지)."""
+    state.clear()
