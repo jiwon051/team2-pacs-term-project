@@ -166,7 +166,10 @@ def main() -> None:
 
     user = auth.current_user(st.session_state)
     if user is None:
-        st.navigation([st.Page(login_page, title="로그인")], position="hidden").run()
+        # 페이지 주소로 들어와도 "Page not found" 창 없이 로그인 화면을 보여 주려고 모든 주소를 로그인 화면으로 받는다.
+        login = st.Page(login_page, title="로그인", default=True)
+        aliases = [st.Page(login_page, title="로그인", url_path=Path(path).stem) for path, _, _, _ in PAGES]
+        st.navigation([login, *aliases], position="hidden").run()
         return
 
     pages, home_page = user_pages(user["role"])
