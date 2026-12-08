@@ -2,11 +2,12 @@
 # 실제 Firebase에 접속하지 않고, 메모리 안의 가짜 Firestore로 시험한다.
 import itertools
 import logging
+from datetime import date, datetime, timezone
 
 import pytest
 
 import pacs.db as db
-from pacs.config import ASSIGNED, CANCELLED, CASE_READY, IN_REVIEW
+from pacs.config import ASSIGNED, CANCELLED, CASE_PENDING_ANSWER, CASE_READY, GRADED, IN_REVIEW
 from pacs.status import InvalidState, PermissionDenied, check_cancel
 
 TEACHER = {"uid": "t1", "name": "지도자", "role": "instructor"}
@@ -262,3 +263,207 @@ def test_get_user_returns_doc(fake):
 def test_get_user_missing_returns_none(fake):
     """users 문서가 없으면 None을 돌려준다."""
     assert db.get_user("ghost") is None
+
+
+# ---------------------------------------------------------------------------
+# === B 구역 === 케이스 목록·배정·배정 취소
+# ---------------------------------------------------------------------------
+STU_B = {"uid": "sB", "name": "실습생B", "role": "student"}
+
+
+def at(day, hour=0):
+    """12월 day일 hour시(UTC) 시각을 만든다."""
+    return datetime(2026, 12, day, hour, tzinfo=timezone.utc)
+
+
+def seed_people(fake):
+    """지도자 1명과 실습생 2명을 넣는다."""
+    for u in (TEACHER, STU_A, STU_B):
+        put(fake, db.USERS, u["uid"], {"name": u["name"], "role": u["role"]})
+
+
+def seed_case(fake, case_id, status=CASE_READY, registered_at=None, label=None):
+    """케이스를 넣는다. label을 주면 정답도 넣는다."""
+    put(fake, db.CASES, case_id, {"status": status, "registered_at": registered_at or at(1), "view_position": "PA"})
+    if label:
+        put(fake, db.ANSWER_KEYS, case_id, {"label": label, "zones": ["RM"] if label == "pneumonia" else []})
+
+
+def asg_doc(fake, case_id, student, status):
+    """배정 문서를 넣는다."""
+    put(fake, db.ASSIGNMENTS, f"{case_id}_{student['uid']}",
+        {"case_id": case_id, "student_uid": student["uid"], "status": status, "assigned_by": "old", "created_at": at(1)})
+
+
+# 배정
+def test_assign_creates_assignments_and_history(fake):
+    seed_people(fake)
+    seed_case(fake, "CXR-007")
+    result = db.assign_case(TEACHER, "CXR-007", ["sA", "sB"])
+    assert result == {"case_id": "CXR-007", "assigned": ["실습생A", "실습생B"], "skipped": []}
+    doc = fake.store[db.ASSIGNMENTS]["CXR-007_sA"]
+    assert doc["status"] == ASSIGNED
+    assert doc["case_id"] == "CXR-007" and doc["student_uid"] == "sA" and doc["assigned_by"] == "t1"
+    assert doc["draft"] == {}
+    assert sorted((h["target_id"], h["from_status"], h["to_status"]) for h in history(fake)) == [
+        ("CXR-007_sA", None, ASSIGNED), ("CXR-007_sB", None, ASSIGNED)]
+
+
+def test_reassign_cancelled(fake):
+    """취소된 학생을 다시 배정하면 같은 배정이 살아나고 배정한 사람·시각이 바뀐다."""
+    seed_people(fake)
+    seed_case(fake, "CXR-007")
+    asg_doc(fake, "CXR-007", STU_A, CANCELLED)
+    db.assign_case(TEACHER, "CXR-007", ["sA"])
+    doc = fake.store[db.ASSIGNMENTS]["CXR-007_sA"]
+    assert doc["status"] == ASSIGNED
+    assert doc["assigned_by"] == "t1"
+    assert doc["created_at"] is db.SERVER_TIME
+    [h] = history(fake)
+    assert (h["from_status"], h["to_status"]) == (CANCELLED, ASSIGNED)
+
+
+def test_assign_skips_already_assigned(fake):
+    """이미 받은 학생은 건너뛰고 나머지만 배정한다."""
+    seed_people(fake)
+    seed_case(fake, "CXR-007")
+    asg_doc(fake, "CXR-007", STU_A, IN_REVIEW)
+    result = db.assign_case(TEACHER, "CXR-007", ["sA", "sB"])
+    assert result["assigned"] == ["실습생B"]
+    assert result["skipped"] == ["실습생A"]
+    assert fake.store[db.ASSIGNMENTS]["CXR-007_sA"]["status"] == IN_REVIEW
+    assert [h["target_id"] for h in history(fake)] == ["CXR-007_sB"]
+
+
+def test_assign_all_already_assigned_is_rejected(fake):
+    seed_people(fake)
+    seed_case(fake, "CXR-007")
+    asg_doc(fake, "CXR-007", STU_A, ASSIGNED)
+    with pytest.raises(InvalidState) as e:
+        db.assign_case(TEACHER, "CXR-007", ["sA"])
+    assert e.value.message == "이미 이 케이스를 배정받은 학생입니다: 실습생A"
+    assert history(fake) == []
+
+
+def test_assign_pending_answer_case_is_rejected(fake):
+    """정답 대기 케이스는 배정할 수 없다."""
+    seed_people(fake)
+    seed_case(fake, "CXR-031", status=CASE_PENDING_ANSWER)
+    with pytest.raises(InvalidState) as e:
+        db.assign_case(TEACHER, "CXR-031", ["sA"])
+    assert e.value.message == "현재 상태(정답 대기)에서는 할 수 없는 작업입니다."
+    assert db.ASSIGNMENTS not in fake.store or fake.store[db.ASSIGNMENTS] == {}
+
+
+def test_assign_missing_case_is_rejected(fake):
+    seed_people(fake)
+    with pytest.raises(InvalidState) as e:
+        db.assign_case(TEACHER, "CXR-999", ["sA"])
+    assert e.value.message == "항목을 찾을 수 없습니다."
+
+
+def test_assign_non_student_is_rejected(fake):
+    seed_people(fake)
+    seed_case(fake, "CXR-007")
+    with pytest.raises(PermissionDenied):
+        db.assign_case(TEACHER, "CXR-007", ["t1"])
+    assert history(fake) == []
+
+
+def test_student_cannot_assign_or_list(fake):
+    seed_people(fake)
+    seed_case(fake, "CXR-007")
+    with pytest.raises(PermissionDenied):
+        db.assign_case(STU_A, "CXR-007", ["sA"])
+    with pytest.raises(PermissionDenied):
+        db.list_cases(STU_A)
+    with pytest.raises(PermissionDenied):
+        db.list_students(STU_A)
+    with pytest.raises(PermissionDenied):
+        db.list_case_assignments(STU_A, "CXR-007")
+
+
+# 배정 취소
+def test_cancel_assignment(fake):
+    asg_doc(fake, "CXR-007", STU_A, ASSIGNED)
+    db.cancel_assignment(TEACHER, "CXR-007_sA")
+    assert fake.store[db.ASSIGNMENTS]["CXR-007_sA"]["status"] == CANCELLED
+    [h] = history(fake)
+    assert (h["from_status"], h["to_status"], h["by"]) == (ASSIGNED, CANCELLED, "t1")
+
+
+def test_cancel_after_open_is_rejected(fake):
+    asg_doc(fake, "CXR-007", STU_A, IN_REVIEW)
+    with pytest.raises(InvalidState) as e:
+        db.cancel_assignment(TEACHER, "CXR-007_sA")
+    assert e.value.message == "현재 상태(판독 중)에서는 할 수 없는 작업입니다."
+    assert history(fake) == []
+
+
+def test_cancel_missing_assignment(fake):
+    """없는 배정을 취소하면 "항목을 찾을 수 없습니다."가 나온다."""
+    with pytest.raises(InvalidState) as e:
+        db.cancel_assignment(TEACHER, "CXR-007_ghost")
+    assert e.value.message == "항목을 찾을 수 없습니다."
+
+
+# 목록
+def test_list_cases_rows_and_order(fake):
+    """목록에 정답 판단과 배정 인원이 붙고, 최신 등록순으로 나온다. 취소는 인원에서 뺀다."""
+    seed_case(fake, "CXR-001", registered_at=at(1), label="pneumonia")
+    seed_case(fake, "CXR-002", registered_at=at(3), label="normal")
+    seed_case(fake, "CXR-003", status=CASE_PENDING_ANSWER, registered_at=at(2))
+    asg_doc(fake, "CXR-001", STU_A, GRADED)
+    asg_doc(fake, "CXR-001", STU_B, CANCELLED)
+    rows = db.list_cases(TEACHER)
+    assert [r["id"] for r in rows] == ["CXR-002", "CXR-003", "CXR-001"]
+    r1 = rows[2]
+    assert (r1["label"], r1["zones"], r1["assigned_count"], r1["student_uids"]) == ("pneumonia", ["RM"], 1, ["sA"])
+    assert rows[1]["label"] is None
+
+
+def test_list_cases_filters(fake):
+    seed_case(fake, "CXR-001", registered_at=at(1), label="pneumonia")
+    seed_case(fake, "CXR-002", registered_at=at(3), label="normal")
+    seed_case(fake, "CXR-013", status=CASE_PENDING_ANSWER, registered_at=at(5))
+    asg_doc(fake, "CXR-002", STU_A, ASSIGNED)
+    asg_doc(fake, "CXR-001", STU_A, CANCELLED)
+
+    def ids(**kw):
+        return [r["id"] for r in db.list_cases(TEACHER, **kw)]
+
+    assert ids(keyword="cxr-00") == ["CXR-002", "CXR-001"]  # 글자 포함, 대소문자 무시
+    assert ids(date_from=date(2026, 12, 2), date_to=date(2026, 12, 4)) == ["CXR-002"]
+    assert ids(label="normal") == ["CXR-002"]
+    assert ids(label=db.ANSWER_NONE) == ["CXR-013"]
+    assert ids(status=CASE_PENDING_ANSWER) == ["CXR-013"]
+    assert ids(student_uid="sA") == ["CXR-002"]  # 취소된 배정은 담당 학생에서 빠짐
+
+
+def test_list_cases_date_uses_kst(fake):
+    """등록일은 한국 날짜로 본다. UTC 12/1 16시는 한국으로 12/2다."""
+    seed_case(fake, "CXR-001", registered_at=at(1, 16))
+    assert [r["id"] for r in db.list_cases(TEACHER, date_from=date(2026, 12, 2))] == ["CXR-001"]
+
+
+def test_list_students(fake):
+    seed_people(fake)
+    assert db.list_students(TEACHER) == [
+        {"uid": "sA", "name": "실습생A", "email": ""},
+        {"uid": "sB", "name": "실습생B", "email": ""},
+    ]
+
+
+def test_list_case_assignments(fake):
+    """배정 현황에 취소된 학생도 나오고, 제출 시각과 모의 데이터 여부가 붙는다."""
+    seed_people(fake)
+    put(fake, db.ASSIGNMENTS, "CXR-007_sA",
+        {"case_id": "CXR-007", "student_uid": "sA", "status": GRADED, "created_at": at(1)})
+    put(fake, db.ASSIGNMENTS, "CXR-007_sB",
+        {"case_id": "CXR-007", "student_uid": "sB", "status": CANCELLED, "created_at": at(2)})
+    put(fake, db.ATTEMPTS, "t1",
+        {"case_id": "CXR-007", "assignment_id": "CXR-007_sA", "attempt_no": 1, "submitted_at": at(3), "is_mock": True})
+    rows = db.list_case_assignments(TEACHER, "CXR-007")
+    assert [(r["student_name"], r["status"]) for r in rows] == [("실습생B", CANCELLED), ("실습생A", GRADED)]
+    assert rows[1]["submitted_at"] == at(3) and rows[1]["is_mock"] is True
+    assert rows[0]["submitted_at"] is None and rows[0]["is_mock"] is False
