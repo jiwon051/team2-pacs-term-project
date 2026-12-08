@@ -22,6 +22,8 @@ EDU_NOTICE = "공개 데이터 기반 모의 케이스 · 교육용 · 실제 �
 
 # 로그아웃 직후 표시 (세션 키). 로그아웃 뒤 로그인 화면에서는 "로그인이 필요합니다."를 띄우지 않는다.
 _LOGGED_OUT_KEY = "just_logged_out"
+# 로그인 직후 표시 (세션 키). 어느 주소로 들어왔든 역할별 첫 화면으로 보낸다.
+_GO_HOME_KEY = "go_home"
 
 # 페이지 목록: (파일, 제목, 쓸 수 있는 역할, 사이드바 메뉴에 보임). 메뉴 순서는 이 순서를 따른다.
 PAGES = [
@@ -110,6 +112,7 @@ def login_page() -> None:
             st.error(e.message)
         else:
             auth.save_login(st.session_state, user)
+            st.session_state[_GO_HOME_KEY] = True
             st.rerun()
 
     show_footer(st)
@@ -129,17 +132,22 @@ def home_page_fallback() -> None:
     st.write(f"{user['name']} · {ROLE_NAMES[user['role']]}")
 
 
-def user_pages(role: str) -> list[tuple[st.Page, bool]]:
-    """역할에 맞고 파일이 있는 페이지를 (페이지, 메뉴에 보임) 목록으로 만든다."""
-    home = HOME_PAGES[role]
+def user_pages(role: str) -> tuple[list[tuple[st.Page, bool]], st.Page]:
+    """역할에 맞고 파일이 있는 페이지를 (페이지, 메뉴에 보임) 목록과 첫 화면 페이지로 만든다."""
+    home_path = HOME_PAGES[role]
     pages = []
+    home_page = None
     for path, title, roles, in_menu in PAGES:
         if role not in roles or not (APP_DIR / path).exists():
             continue
-        pages.append((st.Page(path, title=title, default=(path == home)), in_menu))
-    if not any(path == home and (APP_DIR / path).exists() for path, *_ in PAGES):
-        pages.insert(0, (st.Page(home_page_fallback, title=SERVICE_NAME, default=True), False))
-    return pages
+        page = st.Page(path, title=title, default=(path == home_path))
+        if path == home_path:
+            home_page = page
+        pages.append((page, in_menu))
+    if home_page is None:
+        home_page = st.Page(home_page_fallback, title=SERVICE_NAME, default=True)
+        pages.insert(0, (home_page, False))
+    return pages, home_page
 
 
 def show_sidebar(user: dict, pages: list[tuple[st.Page, bool]]) -> None:
@@ -166,9 +174,12 @@ def main() -> None:
         st.navigation([st.Page(login_page, title="로그인")], position="hidden").run()
         return
 
-    pages = user_pages(user["role"])
+    pages, home_page = user_pages(user["role"])
+    nav = st.navigation([page for page, _ in pages], position="hidden")
+    if st.session_state.pop(_GO_HOME_KEY, False):
+        st.switch_page(home_page)
     show_sidebar(user, pages)
-    st.navigation([page for page, _ in pages], position="hidden").run()
+    nav.run()
 
 
 main()
