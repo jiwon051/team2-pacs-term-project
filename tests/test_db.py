@@ -245,3 +245,20 @@ def test_db_function_passes_result(fake, caplog):
     with caplog.at_level(logging.WARNING, logger="pacs.db"):
         assert get_case(TEACHER, "CXR-007")["id"] == "CXR-007"
     assert caplog.records == []
+
+
+# ---------------------------------------------------------------------------
+# === A 구역 ===
+# ---------------------------------------------------------------------------
+def test_get_user_returns_doc(fake):
+    """users 문서가 있으면 이름·역할이 담긴 dict를 돌려준다."""
+    put(fake, db.USERS, "sA", {"name": "실습생A", "email": "a@test.com", "role": "student"})
+    user = db.get_user("sA")
+    assert user["id"] == "sA"
+    assert user["name"] == "실습생A"
+    assert user["role"] == "student"
+
+
+def test_get_user_missing_returns_none(fake):
+    """users 문서가 없으면 None을 돌려준다."""
+    assert db.get_user("ghost") is None
