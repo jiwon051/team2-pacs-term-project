@@ -166,5 +166,12 @@ def test_logout():
     assert auth.current_user(state) is None
 
 
+def test_logout_clears_other_session_values():
+    state = {"draft_memo": "이전 사용자 메모", "zoom": (0, 0, 100, 100)}
+    auth.save_login(state, {"uid": "stuA", "role": ROLE_STUDENT})
+    auth.logout(state)
+    assert state == {}
+
+
 def test_not_logged_in():
     assert auth.current_user({}) is None
