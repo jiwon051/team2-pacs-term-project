@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import hashlib
 import logging
+import math
 import threading
 import time
 from datetime import datetime, timezone
@@ -273,14 +274,35 @@ def draft_from_ai(ai_result: Optional[dict], threshold: float = AI_THRESHOLD) ->
     return {"label": label, "boxes": rows}
 
 
+def _is_blank(value) -> bool:
+    """표의 빈칸(None, 빈 문자열, NaN)인지 확인한다."""
+    if value is None or value == "":
+        return True
+    return isinstance(value, float) and math.isnan(value)
+
+
 def fill_added_source(rows: list[dict]) -> list[dict]:
     """출처가 빈 줄(표에서 직접 추가한 줄)의 출처를 "추가"로 채운다 (13.4)."""
-    return [{**r, "source": r.get("source") or SOURCE_ADDED} for r in rows]
+    return [{**r, "source": SOURCE_ADDED if _is_blank(r.get("source")) else r["source"]} for r in rows]
+
+
+def _as_int(value) -> Optional[int]:
+    """칸 값을 0.5 올림 정수로 바꾼다. 빈칸이거나 숫자가 아니면 None."""
+    if _is_blank(value):
+        return None
+    try:
+        return round_half_up(float(value))
+    except (TypeError, ValueError):
+        return None
 
 
 def _same_box(a: dict, b: dict) -> bool:
-    """두 박스의 x·y·w·h 가 정수로 같은지 비교한다."""
-    return all(int(a[k]) == int(b[k]) for k in ("x", "y", "w", "h"))
+    """두 박스의 x·y·w·h 가 정수로 같은지 비교한다 (빈칸이 있으면 다른 박스)."""
+    for k in ("x", "y", "w", "h"):
+        va, vb = _as_int(a.get(k)), _as_int(b.get(k))
+        if va is None or vb is None or va != vb:
+            return False
+    return True
 
 
 def count_edited_boxes(draft_rows: list[dict], final_rows: list[dict], label: str, draft_used: bool) -> int:
@@ -289,13 +311,16 @@ def count_edited_boxes(draft_rows: list[dict], final_rows: list[dict], label: st
         return 0
     if label == LABEL_NORMAL:
         final_rows = []  # 정상이면 저장 박스가 빈 목록이므로 초안 박스는 모두 삭제
-    final_by_source = {r.get("source"): r for r in final_rows if r.get("source")}
+    draft_sources = {d["source"] for d in draft_rows}
+    final_by_source = {
+        r["source"]: r for r in final_rows
+        if not _is_blank(r.get("source")) and r["source"] in draft_sources
+    }
 
     edited = 0
     for d in draft_rows:
         kept = final_by_source.get(d["source"])
         if kept is None or not _same_box(d, kept):
             edited += 1  # 삭제 또는 수정
-    draft_sources = {d["source"] for d in draft_rows}
-    edited += sum(1 for r in final_rows if r.get("source") not in draft_sources)  # 추가 (출처 "추가"·빈 줄)
-    return edited
+    added = [r for r in final_rows if _is_blank(r.get("source")) or r["source"] not in draft_sources]
+    return edited + len(added)  # 추가 (출처 "추가"·빈 줄)

@@ -89,6 +89,28 @@ def test_edited_count_zero_without_draft():
     assert ai_model.count_edited_boxes([], final, LABEL_PNEUMONIA, False) == 0
 
 
+def test_edited_count_compares_rounded_values():
+    """표 값이 소수여도 0.5 올림 정수로 비교한다 (99.5 → 100 은 그대로, 120.6 → 121 은 수정)."""
+    draft = [row(100, 100, 50, 120, "AI 1")]
+    same = [row(99.5, 100.0, 50, 119.5, "AI 1")]
+    moved = [row(100, 100, 50, 120.6, "AI 1")]
+    assert ai_model.count_edited_boxes(draft, same, LABEL_PNEUMONIA, True) == 0
+    assert ai_model.count_edited_boxes(draft, moved, LABEL_PNEUMONIA, True) == 1
+
+
+def test_edited_count_blank_cell_does_not_fail():
+    """표에서 칸을 비워도(NaN·None) 오류 없이 수정으로 센다."""
+    draft = DRAFT_ABC[:2]
+    final = [row(float("nan"), 100, 50, 50, "AI 1"), row(300, None, 60, 60, "AI 2")]
+    assert ai_model.count_edited_boxes(draft, final, LABEL_PNEUMONIA, True) == 2
+
+
+def test_fill_added_source_nan():
+    """출처가 NaN·None인 줄도 '추가'로 채우고, AI 출처는 그대로 둔다."""
+    rows = [row(1, 1, 1, 1, float("nan")), row(1, 1, 1, 1, None), row(1, 1, 1, 1, "AI 1")]
+    assert [r["source"] for r in ai_model.fill_added_source(rows)] == ["추가", "추가", "AI 1"]
+
+
 # ---------------------------------------------------------------------------
 # AI 결과 → 정답 입력칸 (13.1)
 # ---------------------------------------------------------------------------
