@@ -262,3 +262,18 @@ def test_download_uses_fixed_revision(data_dir, monkeypatch):
     assert calls["repo_id"] == config.MODEL_REPO
     assert calls["filename"] == config.MODEL_FILE
     assert result["error"] == ai_model.ERR_SHA_MISMATCH
+
+
+def test_model_file_read_error_is_failed(data_dir, monkeypatch):
+    """모델 파일을 읽지 못하면(권한·덜 받아진 파일) 예외 대신 '모델을 불러오지 못함'으로 실패한다."""
+    path = ai_model.model_path()
+    path.parent.mkdir(parents=True)
+    path.write_bytes(b"x")
+
+    def deny(path):
+        raise PermissionError("denied")
+
+    monkeypatch.setattr(ai_model, "file_sha256", deny)
+    result = ai_model.run_inference(IMAGE)
+    assert result["status"] == AI_FAILED
+    assert result["error"] == ai_model.ERR_LOAD

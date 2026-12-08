@@ -91,8 +91,12 @@ def file_sha256(path: Path) -> str:
 
 
 def check_sha256(path: Path) -> None:
-    """모델 파일 SHA-256이 MODEL_SHA256 과 다르면 ModelError를 던진다."""
-    actual = file_sha256(path)
+    """모델 파일 SHA-256이 MODEL_SHA256 과 다르거나 파일을 읽지 못하면 ModelError를 던진다."""
+    try:
+        actual = file_sha256(path)
+    except OSError as e:
+        logger.error("ai_model.check_sha256 모델 파일 읽기 실패 path=%s: %s", path, type(e).__name__)
+        raise ModelError(ERR_LOAD) from e
     if actual != MODEL_SHA256:
         logger.error("ai_model.check_sha256 SHA-256 불일치 path=%s actual=%s", path, actual)
         raise ModelError(ERR_SHA_MISMATCH)
