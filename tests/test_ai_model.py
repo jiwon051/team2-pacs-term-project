@@ -239,7 +239,7 @@ def test_bad_image_is_failed(monkeypatch, image):
 
 
 # ---------------------------------------------------------------------------
-# 모델 파일 확인 (프로젝트 규칙서 6.3, 14장)
+# 모델 파일 확인·캐시 (프로젝트 규칙서 6.3, 11.2, 14장)
 # ---------------------------------------------------------------------------
 @pytest.fixture
 def data_dir(tmp_path, monkeypatch):
@@ -248,6 +248,23 @@ def data_dir(tmp_path, monkeypatch):
     ai_model.load_model.clear()
     yield tmp_path
     ai_model.load_model.clear()
+
+
+def test_failed_load_is_not_cached(data_dir, monkeypatch):
+    """불러오기에 실패하면 캐시하지 않아 다음 호출 때 다시 불러오고, 성공한 뒤에는 재사용한다."""
+    calls = []
+
+    def flaky_open():
+        calls.append(1)
+        if len(calls) == 1:
+            raise ai_model.ModelError(ai_model.ERR_LOAD)
+        return FakeModel()
+
+    monkeypatch.setattr(ai_model, "open_model", flaky_open)
+    assert ai_model.run_inference(IMAGE)["status"] == AI_FAILED
+    assert ai_model.run_inference(IMAGE)["status"] == AI_DONE
+    assert ai_model.run_inference(IMAGE)["status"] == AI_DONE
+    assert len(calls) == 2
 
 
 def test_sha_mismatch_is_failed(data_dir):
