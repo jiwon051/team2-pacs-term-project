@@ -156,3 +156,16 @@ TORCH_THREADS = 2
 # ---------------------------------------------------------------------------
 KST = timezone(timedelta(hours=9))
 TIME_FORMAT = "%Y-%m-%d %H:%M"
+
+# ---------------------------------------------------------------------------
+# 뷰어 (화면 명세서 5.2·5.4·5.5)
+# ---------------------------------------------------------------------------
+OVERLAY_ANSWER = {"color": "#22C55E", "width": 3, "dash": "solid"}  # 정답 박스: 초록 실선
+OVERLAY_AI = {"color": "#F97316", "width": 2, "dash": "dash"}       # AI 박스: 주황 긴 점선 (dash)
+OVERLAY_ROI = {"color": "#FACC15", "width": 2, "dash": "solid"}     # ROI: 노랑 실선
+OVERLAY_CHECKED_ZONE = {"color": "#3B82F6", "opacity": 0.35}        # 내가 체크한 구역: 파랑 반투명
+OVERLAY_ZONE_GRID = {"color": "#9CA3AF", "width": 1, "dash": "dot"} # 구역 경계선: 회색 짧고 가는 점선 (dot)
+
+VIEWER_ZOOM_OUT = 2               # [축소] 한 번에 넓히는 배율
+VIEWER_CORNER_COLOR = "#D1D5DB"   # 영상 귀퉁이 정보 글자색 (밝은 회색)
+VIEWER_CORNER_FONT_SIZE = 12      # 영상 귀퉁이 정보 글자 크기 (작은 글씨)
