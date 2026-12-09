@@ -1,4 +1,4 @@
-# systemd 서비스 pacs (프로젝트 규칙서 6.4)
+# systemd 서비스 pacs (프로젝트 규칙서 6.4). 포트 8080 은 JCloud가 외부 공인 포트(s.jedutools.io:50206)로 연결해 주는 내부 포트다.
 # {{USER}} · {{REPO_DIR}} 는 install_service.sh 가 설치할 때 채운다. 이 파일을 직접 복사하지 않는다.
 
 [Unit]
@@ -10,7 +10,7 @@ After=network-online.target
 Type=simple
 User={{USER}}
 WorkingDirectory={{REPO_DIR}}
-ExecStart={{REPO_DIR}}/.venv/bin/streamlit run app.py --server.port 8501 --server.address 0.0.0.0
+ExecStart={{REPO_DIR}}/.venv/bin/streamlit run app.py --server.port 8080 --server.address 0.0.0.0
 Restart=always
 RestartSec=5
 Environment=PYTHONUNBUFFERED=1
