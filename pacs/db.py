@@ -26,10 +26,12 @@ from google.cloud.firestore_v1.base_query import FieldFilter
 from pacs.config import (
     ASSIGNED,
     CANCELLED,
+    FEEDBACK_DONE,
     FIREBASE_CREDENTIALS,
     KST,
     ROLE_INSTRUCTOR,
     ROLE_STUDENT,
+    STUDENT_TABS,
 )
 from pacs.status import (
     MSG_ALREADY_ASSIGNED,
@@ -180,6 +182,61 @@ def get_user(uid: str) -> Optional[dict]:
     """로그인할 때 본인 uid의 users 문서를 읽는다. 없으면 None (요청 사용자 검사 없음, 03 8장)."""
     return _get(USERS, uid)
 
+
+# 내 과제 탭별 정렬 기준 시각 (화면 명세서 7.2): 미판독 = 배정 시각, 판독 완료 = 제출 시각, 피드백 완료 = 코멘트 시각
+_WORKLIST_SORT_KEYS = {
+    "미판독": "assigned_at",
+    "판독 완료": "submitted_at",
+    "피드백 완료": "commented_at",
+}
+
+
+def _latest_attempts(attempts: list[dict]) -> dict:
+    """배정 ID마다 제출 차수가 가장 큰 판독 리포트 하나를 고른다."""
+    latest = {}
+    for attempt in attempts:
+        key = attempt.get("assignment_id")
+        if key not in latest or attempt.get("attempt_no", 0) > latest[key].get("attempt_no", 0):
+            latest[key] = attempt
+    return latest
+
+
+def _sort_newest(rows: list[dict], key: str) -> list[dict]:
+    """시각이 최신인 줄부터 놓는다. 시각이 없는 줄은 맨 뒤로 보낸다."""
+    with_time = sorted((r for r in rows if r.get(key) is not None), key=lambda r: r[key], reverse=True)
+    return with_time + [r for r in rows if r.get(key) is None]
+
+
+@db_function
+def list_my_worklist(user) -> dict[str, list[dict]]:
+    """실습생 본인 배정을 내 과제 탭(미판독·판독 완료·피드백 완료)으로 나눠 최신순으로 돌려준다 (R-14)."""
+    check_role(user, ROLE_STUDENT)
+    uid = user["uid"]
+    # 취소된 배정은 실습생에게 보이지 않는다 (03 13장)
+    assignments = [a for a in _query(ASSIGNMENTS, "student_uid", uid) if a.get("status") != CANCELLED]
+    attempts = _latest_attempts(_query(ATTEMPTS, "student_uid", uid))
+    cases = {}
+    tabs = {tab: [] for tab in STUDENT_TABS}
+    for a in assignments:
+        tab = next((t for t, statuses in STUDENT_TABS.items() if a.get("status") in statuses), None)
+        if tab is None:
+            continue
+        case_id = a.get("case_id")
+        if case_id not in cases:
+            cases[case_id] = _get(CASES, case_id) or {}
+        attempt = attempts.get(a["id"], {})
+        feedback = _get(FEEDBACK, a["id"]) if a.get("status") == FEEDBACK_DONE else None
+        tabs[tab].append({
+            "assignment_id": a["id"],
+            "case_id": case_id,
+            "view_position": cases[case_id].get("view_position"),
+            "status": a.get("status"),
+            "assigned_at": a.get("created_at"),
+            "submitted_at": attempt.get("submitted_at"),
+            "is_mock": bool(attempt.get("is_mock", False)),
+            "commented_at": (feedback or {}).get("created_at"),
+        })
+    return {tab: _sort_newest(rows, _WORKLIST_SORT_KEYS[tab]) for tab, rows in tabs.items()}
 
 
 # === B 구역 === 케이스 목록·배정·배정 취소·재배정, 제출 트랜잭션(submit_attempt)·정답 잠금, 판독 리포트 조회
