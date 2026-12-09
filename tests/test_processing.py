@@ -4,7 +4,7 @@ import numpy as np
 import pytest
 
 from pacs import config
-from pacs.processing import apply_median, apply_processing, check_settings
+from pacs.processing import apply_median, apply_otsu, apply_processing, check_settings
 
 MSG_UNSUPPORTED = "지원하지 않는 처리 방법입니다."
 MSG_CANNY = "하위 임계값은 상위 임계값보다 작아야 합니다."
@@ -146,3 +146,53 @@ def test_median_through_apply_processing():
     image = np.random.default_rng(1).integers(0, 256, (40, 30), dtype=np.uint8)
     result = apply_processing(image, config.ALGO_MEDIAN, {"kernel": 5})
     assert np.array_equal(result, apply_median(image, 5))
+
+
+# ---------------------------------------------------------------------------
+# === B 담당: Otsu ===
+# ---------------------------------------------------------------------------
+def _otsu_two_level_image():
+    """왼쪽 절반은 어둡게(50), 오른쪽 절반은 밝게(200) 채운 8비트 흑백 영상을 만든다."""
+    image = np.full((20, 20), 50, dtype=np.uint8)
+    image[:, 10:] = 200
+    return image
+
+
+@pytest.mark.parametrize("blur", [0, 3, 5, 7])
+def test_otsu_same_shape_and_binary(blur):
+    """blur 0·3·5·7 모두 결과가 입력과 같은 크기의 uint8이고 값은 0 또는 255뿐이다."""
+    image = np.random.default_rng(2).integers(0, 256, (40, 30), dtype=np.uint8)
+    result = apply_otsu(image, blur)
+    assert result.shape == image.shape
+    assert result.dtype == np.uint8
+    assert set(np.unique(result)) <= {0, 255}
+
+
+def test_otsu_splits_dark_and_bright():
+    """어두운 쪽은 0, 밝은 쪽은 255가 된다."""
+    result = apply_otsu(_otsu_two_level_image(), 0)
+    assert np.all(result[:, :10] == 0)
+    assert np.all(result[:, 10:] == 255)
+
+
+def test_otsu_blur_removes_single_bright_pixel():
+    """어두운 쪽의 흰 점 하나는 블러 없이는 남고, blur 3이면 사라진다."""
+    image = _otsu_two_level_image()
+    image[10, 3] = 255
+    assert apply_otsu(image, 0)[10, 3] == 255
+    assert apply_otsu(image, 3)[10, 3] == 0
+
+
+def test_otsu_keeps_input():
+    """처리 뒤에도 입력 영상은 바뀌지 않는다."""
+    image = _otsu_two_level_image()
+    before = image.copy()
+    apply_otsu(image, 5)
+    assert np.array_equal(image, before)
+
+
+def test_otsu_through_apply_processing():
+    """apply_processing으로 불러도 apply_otsu와 같은 결과가 나온다."""
+    image = np.random.default_rng(3).integers(0, 256, (40, 30), dtype=np.uint8)
+    result = apply_processing(image, config.ALGO_OTSU, {"blur": 5})
+    assert np.array_equal(result, apply_otsu(image, 5))

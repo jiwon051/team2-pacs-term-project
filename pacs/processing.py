@@ -108,7 +108,9 @@ def apply_median(image: np.ndarray, kernel: int) -> np.ndarray:
 # ---------------------------------------------------------------------------
 def apply_otsu(image: np.ndarray, blur: int) -> np.ndarray:
     """blur > 0이면 가우시안 블러 뒤 Otsu 이진화한다. 결과는 0 또는 255."""
-    raise NotImplementedError("Otsu 함수는 B가 채운다")
+    src = cv2.GaussianBlur(image, (blur, blur), 0) if blur > 0 else image
+    _, result = cv2.threshold(src, 0, 255, cv2.THRESH_BINARY + cv2.THRESH_OTSU)
+    return result
 
 
 # ---------------------------------------------------------------------------
