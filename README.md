@@ -172,8 +172,6 @@ bash scripts/deploy/update.sh
 2. 계속 실패하면 `journalctl -u pacs -n 100` 로 오류를 확인한다.
 3. 인스턴스를 새로 만들어야 하면 "처음 설치"를 다시 하고, `PACS_DATA_DIR` 의 데이터를 옮기거나 7장 시연 데이터 준비를 다시 한다.
 
-(작성 예정: `scripts/deploy/` 작성 후 세부 명령 확인)
-
 ## 9. 데이터 출처와 이용 조건
 
 - 데이터: RSNA Pneumonia Detection Challenge (Kaggle)
