@@ -92,7 +92,7 @@ def apply_processing(image: np.ndarray, algorithm: str, params: dict) -> np.ndar
 # ---------------------------------------------------------------------------
 def apply_clahe(image: np.ndarray, clip_limit: float, tile: int) -> np.ndarray:
     """CLAHE로 국소 대비를 높인다 (clipLimit=clip_limit, tileGridSize=(tile, tile))."""
-    raise NotImplementedError("CLAHE 함수는 D가 채운다")
+    return cv2.createCLAHE(clipLimit=clip_limit, tileGridSize=(tile, tile)).apply(image)
 
 
 # ---------------------------------------------------------------------------
