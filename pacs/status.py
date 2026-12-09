@@ -30,6 +30,7 @@ MSG_ANSWER_LOCKED = "제출된 답안이 있어 정답을 고칠 수 없습니�
 MSG_MISSING_LABEL = "판단(정상 / 폐렴 의심)을 골라 주세요."
 MSG_MISSING_BOX = "폐렴 의심이면 박스를 1개 이상 입력해 주세요."
 MSG_EMPTY_COMMENT = "코멘트를 입력하세요."
+MSG_NOT_FOUND = "항목을 찾을 수 없습니다."
 
 
 class PermissionDenied(Exception):

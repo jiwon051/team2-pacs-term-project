@@ -23,8 +23,26 @@ import firebase_admin
 from firebase_admin import credentials, firestore
 from google.cloud.firestore_v1.base_query import FieldFilter
 
-from pacs.config import FIREBASE_CREDENTIALS
-from pacs.status import InvalidState, PermissionDenied, check_transition, make_history
+from pacs.config import (
+    ASSIGNED,
+    CANCELLED,
+    FIREBASE_CREDENTIALS,
+    KST,
+    ROLE_INSTRUCTOR,
+    ROLE_STUDENT,
+)
+from pacs.status import (
+    MSG_ALREADY_ASSIGNED,
+    MSG_NOT_FOUND,
+    InvalidState,
+    PermissionDenied,
+    assignment_id as make_assignment_id,
+    check_assign,
+    check_cancel,
+    check_role,
+    check_transition,
+    make_history,
+)
 
 logger = logging.getLogger("pacs.db")
 
@@ -165,6 +183,159 @@ def get_user(uid: str) -> Optional[dict]:
 
 
 # === B 구역 === 케이스 목록·배정·배정 취소·재배정, 제출 트랜잭션(submit_attempt)·정답 잠금, 판독 리포트 조회
+
+# 정답 판단 검색에서 "정답 없음"을 고를 때 쓰는 값
+ANSWER_NONE = "none"
+
+
+def _active(assignment: dict) -> bool:
+    """취소되지 않은 배정이면 True."""
+    return assignment.get("status") != CANCELLED
+
+
+def _kst_date(value):
+    """저장된 시각을 한국 날짜로 바꾼다."""
+    return value.astimezone(KST).date() if value else None
+
+
+def _case_row(case: dict, answer: Optional[dict], assignments: list[dict]) -> dict:
+    """케이스 목록에 보여 줄 한 줄을 만든다."""
+    active = [a for a in assignments if _active(a)]
+    return {
+        "id": case["id"],
+        "registered_at": case.get("registered_at"),
+        "view_position": case.get("view_position"),
+        "status": case.get("status"),
+        "label": answer.get("label") if answer else None,
+        "zones": answer.get("zones", []) if answer else [],
+        "assigned_count": len(active),
+        "student_uids": sorted(a["student_uid"] for a in active),
+    }
+
+
+def _match_case(row: dict, keyword: str, date_from, date_to, label, status, student_uid) -> bool:
+    """검색 조건에 모두 맞으면 True. 비어 있는 조건은 건너뛴다."""
+    if keyword and keyword.strip().upper() not in row["id"].upper():
+        return False
+    day = _kst_date(row["registered_at"])
+    if date_from and (day is None or day < date_from):
+        return False
+    if date_to and (day is None or day > date_to):
+        return False
+    if label == ANSWER_NONE and row["label"] is not None:
+        return False
+    if label and label != ANSWER_NONE and row["label"] != label:
+        return False
+    if status and row["status"] != status:
+        return False
+    if student_uid and student_uid not in row["student_uids"]:
+        return False
+    return True
+
+
+@db_function
+def list_cases(user, keyword: str = "", date_from=None, date_to=None, label=None, status=None, student_uid=None) -> list[dict]:
+    """케이스 목록을 검색해서 최신 등록순으로 돌려준다."""
+    check_role(user, ROLE_INSTRUCTOR)
+    answers = {a["id"]: a for a in _all(ANSWER_KEYS)}
+    by_case: dict[str, list[dict]] = {}
+    for a in _all(ASSIGNMENTS):
+        by_case.setdefault(a.get("case_id"), []).append(a)
+    rows = [_case_row(c, answers.get(c["id"]), by_case.get(c["id"], [])) for c in _all(CASES)]
+    rows = [r for r in rows if _match_case(r, keyword, date_from, date_to, label, status, student_uid)]
+    rows.sort(key=lambda r: (r["registered_at"] is not None, r["registered_at"] or 0), reverse=True)
+    return rows
+
+
+@db_function
+def list_students(user) -> list[dict]:
+    """실습생 목록을 이름순으로 돌려준다."""
+    check_role(user, ROLE_INSTRUCTOR)
+    students = [{"uid": s["id"], "name": s.get("name", ""), "email": s.get("email", "")}
+                for s in _query(USERS, "role", ROLE_STUDENT)]
+    return sorted(students, key=lambda s: s["name"])
+
+
+@db_function
+def list_case_assignments(user, case_id: str) -> list[dict]:
+    """케이스를 받은 학생들의 배정 현황을 돌려준다. 취소된 것도 보여 준다."""
+    check_role(user, ROLE_INSTRUCTOR)
+    names = {s["id"]: s.get("name", "") for s in _query(USERS, "role", ROLE_STUDENT)}
+    first_attempts = {}
+    for t in _query(ATTEMPTS, "case_id", case_id):
+        if t.get("attempt_no") == 1:
+            first_attempts[t.get("assignment_id")] = t
+    rows = []
+    for a in _query(ASSIGNMENTS, "case_id", case_id):
+        attempt = first_attempts.get(a["id"])
+        rows.append({
+            "id": a["id"],
+            "student_uid": a.get("student_uid"),
+            "student_name": names.get(a.get("student_uid"), ""),
+            "status": a.get("status"),
+            "created_at": a.get("created_at"),
+            "submitted_at": attempt.get("submitted_at") if attempt else None,
+            "is_mock": bool(attempt and attempt.get("is_mock")),
+        })
+    rows.sort(key=lambda r: (r["created_at"] is not None, r["created_at"] or 0), reverse=True)
+    return rows
+
+
+@db_function
+def assign_case(user, case_id: str, student_uids: list[str]) -> dict:
+    """케이스를 학생들에게 배정한다. 이미 받은 학생은 건너뛰고, 취소됐던 학생은 다시 배정한다 (03 13장)."""
+    check_role(user, ROLE_INSTRUCTOR)
+    uids = list(dict.fromkeys(student_uids or []))
+
+    def work(tx):
+        """케이스와 배정을 다시 읽고 배정할 수 있는 학생만 저장한다."""
+        case = _get_in_tx(tx, _ref(CASES, case_id))
+        if case is None:
+            raise InvalidState(MSG_NOT_FOUND)
+        students = {uid: _get_in_tx(tx, _ref(USERS, uid)) for uid in uids}
+        refs = {uid: _ref(ASSIGNMENTS, make_assignment_id(case_id, uid)) for uid in uids}
+        existing = {uid: _get_in_tx(tx, refs[uid]) for uid in uids}
+
+        todo, assigned, skipped = [], [], []
+        for uid in uids:
+            student = students[uid]
+            if student is None or student.get("role") != ROLE_STUDENT:
+                raise PermissionDenied()
+            current = existing[uid]
+            if current is not None and _active(current):
+                skipped.append(student.get("name", uid))
+                continue
+            check_assign(user, case.get("status"), current, student.get("name", ""))
+            todo.append(uid)
+            assigned.append(student.get("name", uid))
+
+        if uids and not todo:
+            raise InvalidState(MSG_ALREADY_ASSIGNED.format(name=", ".join(skipped)))
+        for uid in todo:
+            fields = {"assigned_by": user["uid"], "created_at": SERVER_TIME, "updated_at": SERVER_TIME}
+            if existing[uid] is None:
+                fields.update({"case_id": case_id, "student_uid": uid, "draft": {}})
+            _set_status(tx, user, refs[uid], existing[uid], ASSIGNED, fields)
+        return {"case_id": case_id, "assigned": assigned, "skipped": skipped}
+
+    return run_transaction(work)
+
+
+@db_function
+def cancel_assignment(user, assignment_id: str) -> None:
+    """학생이 아직 열지 않은 배정을 취소한다."""
+    check_role(user, ROLE_INSTRUCTOR)
+
+    def work(tx):
+        """배정을 다시 읽어서 취소할 수 있을 때만 바꾼다."""
+        ref = _ref(ASSIGNMENTS, assignment_id)
+        current = _get_in_tx(tx, ref)
+        if current is None:
+            raise InvalidState(MSG_NOT_FOUND)
+        check_cancel(user, current)
+        _set_status(tx, user, ref, current, CANCELLED, {"updated_at": SERVER_TIME})
+
+    run_transaction(work)
 
 
 # === C 구역 === 케이스 등록·번호표(meta/counters), 정답 확정·수정(answer_keys), 피드백 코멘트(feedback), 피드백 대기·완료 업무
