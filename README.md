@@ -140,14 +140,14 @@ pytest
 
 ### 처음 설치
 
-1. JCloud 보안 그룹에서 8501 포트를 연다.
+1. JCloud 콘솔의 인스턴스 세부 정보 → 접속 주소에서 내부 포트 8080 의 공인 포트를 확인한다 (이 인스턴스: `s.jedutools.io:50206`). 서비스는 8080 으로 실행된다.
 2. 인스턴스에 접속해 저장소를 내려받고 2장 순서대로 가상환경과 라이브러리를 설치한다.
 3. `.env` 를 만든다. `PACS_DATA_DIR=/home/ubuntu/pacs_data` 로 둔다.
 4. 스왑(4GiB)과 서비스를 등록한다.
    ```bash
    bash scripts/deploy/install_service.sh
    ```
-5. 브라우저에서 `http://<JCloud 주소>:8501` 로 접속해 로그인한다. 사이드바의 커밋 7자리가 제출 기준 커밋과 같은지 확인한다.
+5. 브라우저에서 `http://s.jedutools.io:50206` (내부 포트 8080 의 공인 주소)로 접속해 로그인한다. 사이드바의 커밋 7자리가 제출 기준 커밋과 같은지 확인한다.
 
 ### 코드 갱신
 
@@ -171,8 +171,6 @@ bash scripts/deploy/update.sh
 1. 접속이 안 되면 `systemctl status pacs` 로 상태를 보고 `sudo systemctl restart pacs` 로 재시작한다.
 2. 계속 실패하면 `journalctl -u pacs -n 100` 로 오류를 확인한다.
 3. 인스턴스를 새로 만들어야 하면 "처음 설치"를 다시 하고, `PACS_DATA_DIR` 의 데이터를 옮기거나 7장 시연 데이터 준비를 다시 한다.
-
-(작성 예정: `scripts/deploy/` 작성 후 세부 명령 확인)
 
 ## 9. 데이터 출처와 이용 조건
 
