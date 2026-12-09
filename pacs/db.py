@@ -32,6 +32,9 @@ from pacs.config import (
     ROLE_INSTRUCTOR,
     ROLE_STUDENT,
     STUDENT_TABS,
+    TAB_FEEDBACK,
+    TAB_GRADED,
+    TAB_UNREAD,
 )
 from pacs.status import (
     MSG_ALREADY_ASSIGNED,
@@ -185,9 +188,9 @@ def get_user(uid: str) -> Optional[dict]:
 
 # 내 과제 탭별 정렬 기준 시각 (화면 명세서 7.2): 미판독 = 배정 시각, 판독 완료 = 제출 시각, 피드백 완료 = 코멘트 시각
 _WORKLIST_SORT_KEYS = {
-    "미판독": "assigned_at",
-    "판독 완료": "submitted_at",
-    "피드백 완료": "commented_at",
+    TAB_UNREAD: "assigned_at",
+    TAB_GRADED: "submitted_at",
+    TAB_FEEDBACK: "commented_at",
 }
 
 

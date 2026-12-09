@@ -71,12 +71,21 @@ STATUS_COLORS = {
     CANCELLED: "red",
 }
 
+# 실습생 내 과제(S-02) 탭 이름 (화면 명세서 4.3)
+TAB_UNREAD = "미판독"
+TAB_GRADED = "판독 완료"
+TAB_FEEDBACK = "피드백 완료"
+
 # 실습생 내 과제(S-02) 탭과 그 탭에 들어가는 배정 상태 (화면 명세서 4.3). 취소됨은 어느 탭에도 없다.
 STUDENT_TABS = {
-    "미판독": (ASSIGNED, IN_REVIEW),
-    "판독 완료": (GRADED,),
-    "피드백 완료": (FEEDBACK_DONE,),
+    TAB_UNREAD: (ASSIGNED, IN_REVIEW),
+    TAB_GRADED: (GRADED,),
+    TAB_FEEDBACK: (FEEDBACK_DONE,),
 }
+
+# 내 과제(S-02)에서 줄을 고르면 여는 화면 파일 (화면 명세서 7.2)
+REVIEW_PAGE = "pages/student_review.py"  # S-03 판독
+REPORT_PAGE = "pages/report.py"  # S-04 판독 리포트
 
 # ---------------------------------------------------------------------------
 # 판단
