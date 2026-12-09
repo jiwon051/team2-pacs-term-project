@@ -4,7 +4,7 @@ import numpy as np
 import pytest
 
 from pacs import config
-from pacs.processing import apply_median, apply_otsu, apply_processing, check_settings
+from pacs.processing import apply_clahe, apply_median, apply_otsu, apply_processing, check_settings
 
 MSG_UNSUPPORTED = "지원하지 않는 처리 방법입니다."
 MSG_CANNY = "하위 임계값은 상위 임계값보다 작아야 합니다."
@@ -196,3 +196,69 @@ def test_otsu_through_apply_processing():
     image = np.random.default_rng(3).integers(0, 256, (40, 30), dtype=np.uint8)
     result = apply_processing(image, config.ALGO_OTSU, {"blur": 5})
     assert np.array_equal(result, apply_otsu(image, 5))
+
+
+# ---------------------------------------------------------------------------
+# === D 담당: CLAHE ===
+# ---------------------------------------------------------------------------
+CLAHE_PARAMS = config.PROCESSING_PARAMS[config.ALGO_CLAHE]
+CLAHE_CLIPS = CLAHE_PARAMS["clip_limit"]["values"]
+CLAHE_TILES = CLAHE_PARAMS["tile"]["values"]
+
+
+def _clahe_smooth_image():
+    """밝기 100~140으로 몰린 128×128 영상(가로 그라데이션 + 약한 잡음)을 만든다."""
+    rng = np.random.default_rng(5)
+    base = np.tile(np.linspace(100, 140, 128), (128, 1))
+    return np.clip(base + rng.normal(0, 3, (128, 128)), 0, 255).astype(np.uint8)
+
+
+@pytest.mark.parametrize("clip_limit", CLAHE_CLIPS)
+@pytest.mark.parametrize("tile", CLAHE_TILES)
+def test_clahe_same_shape_and_type(clip_limit, tile):
+    """clip_limit·tile 모든 조합에서 결과가 입력과 같은 크기의 8비트 흑백 영상이다."""
+    image = np.random.default_rng(4).integers(0, 256, (40, 30), dtype=np.uint8)
+    result = apply_clahe(image, clip_limit, tile)
+    assert result.shape == image.shape
+    assert result.dtype == np.uint8
+
+
+def test_clahe_raises_contrast():
+    """밝기가 좁게 몰린 영상은 CLAHE 뒤에 밝기 퍼짐(표준편차)이 커진다."""
+    image = np.random.default_rng(0).integers(100, 141, (64, 64), dtype=np.uint8)
+    assert apply_clahe(image, 2.0, 8).std() > image.std()
+
+
+def test_clahe_clip_limit_changes_result():
+    """같은 영상에 clip_limit만 바꾸면 결과가 달라진다."""
+    image = _clahe_smooth_image()
+    low, high = min(CLAHE_CLIPS), max(CLAHE_CLIPS)
+    assert not np.array_equal(apply_clahe(image, low, 8), apply_clahe(image, high, 8))
+
+
+def test_clahe_tile_changes_result():
+    """같은 영상에 tile만 바꾸면 결과가 달라진다."""
+    image = _clahe_smooth_image()
+    small, large = min(CLAHE_TILES), max(CLAHE_TILES)
+    assert not np.array_equal(apply_clahe(image, 2.0, small), apply_clahe(image, 2.0, large))
+
+
+def test_clahe_keeps_input():
+    """처리 뒤에도 입력 영상은 바뀌지 않는다."""
+    image = _clahe_smooth_image()
+    before = image.copy()
+    apply_clahe(image, 2.0, 8)
+    assert np.array_equal(image, before)
+
+
+def test_clahe_small_non_square_image():
+    """타일보다 작은 가로·세로가 다른 영상도 같은 크기로 처리된다."""
+    image = np.random.default_rng(6).integers(0, 256, (5, 7), dtype=np.uint8)
+    assert apply_clahe(image, 2.0, max(CLAHE_TILES)).shape == (5, 7)
+
+
+def test_clahe_through_apply_processing():
+    """apply_processing으로 불러도 apply_clahe와 같은 결과가 나온다."""
+    image = _clahe_smooth_image()
+    result = apply_processing(image, config.ALGO_CLAHE, {"clip_limit": 2.0, "tile": 8})
+    assert np.array_equal(result, apply_clahe(image, 2.0, 8))
