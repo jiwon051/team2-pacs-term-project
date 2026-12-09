@@ -201,6 +201,15 @@ def _latest_attempts(attempts: list[dict]) -> dict:
     return latest
 
 
+def _get_many(collection: str, doc_ids) -> dict[str, dict]:
+    """문서 여러 개를 한 번에 읽어 {문서 ID: 내용}으로 돌려준다. 없는 문서는 빠진다."""
+    ids = list(dict.fromkeys(i for i in doc_ids if i))
+    if not ids:
+        return {}
+    docs = (_to_dict(s) for s in get_db().get_all([_ref(collection, i) for i in ids]))
+    return {d["id"]: d for d in docs if d}
+
+
 def _sort_newest(rows: list[dict], key: str) -> list[dict]:
     """시각이 최신인 줄부터 놓는다. 시각이 없는 줄은 맨 뒤로 보낸다."""
     with_time = sorted((r for r in rows if r.get(key) is not None), key=lambda r: r[key], reverse=True)
@@ -215,21 +224,21 @@ def list_my_worklist(user) -> dict[str, list[dict]]:
     # 취소된 배정은 실습생에게 보이지 않는다 (03 13장)
     assignments = [a for a in _query(ASSIGNMENTS, "student_uid", uid) if a.get("status") != CANCELLED]
     attempts = _latest_attempts(_query(ATTEMPTS, "student_uid", uid))
-    cases = {}
+    # 케이스·피드백 코멘트는 한 건씩 읽지 않고 한 번에 묶어 읽는다 (다시 그릴 때마다 왕복이 늘지 않게)
+    cases = _get_many(CASES, (a.get("case_id") for a in assignments))
+    feedbacks = _get_many(FEEDBACK, (a["id"] for a in assignments if a.get("status") == FEEDBACK_DONE))
     tabs = {tab: [] for tab in STUDENT_TABS}
     for a in assignments:
         tab = next((t for t, statuses in STUDENT_TABS.items() if a.get("status") in statuses), None)
         if tab is None:
             continue
         case_id = a.get("case_id")
-        if case_id not in cases:
-            cases[case_id] = _get(CASES, case_id) or {}
         attempt = attempts.get(a["id"], {})
-        feedback = _get(FEEDBACK, a["id"]) if a.get("status") == FEEDBACK_DONE else None
+        feedback = feedbacks.get(a["id"])
         tabs[tab].append({
             "assignment_id": a["id"],
             "case_id": case_id,
-            "view_position": cases[case_id].get("view_position"),
+            "view_position": cases.get(case_id, {}).get("view_position"),
             "status": a.get("status"),
             "assigned_at": a.get("created_at"),
             "submitted_at": attempt.get("submitted_at"),

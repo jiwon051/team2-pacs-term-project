@@ -81,6 +81,9 @@ class FakeDB:
     def collection(self, name):
         return FakeCollection(self.store.setdefault(name, {}))
 
+    def get_all(self, refs):
+        return [r.get() for r in refs]
+
 
 @pytest.fixture
 def fake(monkeypatch):
