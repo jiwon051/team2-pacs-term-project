@@ -5,6 +5,7 @@ set -euo pipefail
 
 SWAP_FILE=/swapfile
 SWAP_SIZE=4G
+SWAP_BYTES=$((4 * 1024 * 1024 * 1024))
 SERVICE_NAME=pacs
 SERVICE_DST=/etc/systemd/system/${SERVICE_NAME}.service
 
@@ -33,14 +34,19 @@ fi
 echo "사용자: ${APP_USER}"
 echo "저장소: ${REPO_DIR}"
 
-# 4. 스왑 4GiB: 없으면 만들고, 부팅 시 켜지게 /etc/fstab 에 한 번만 등록
-if [ ! -f "${SWAP_FILE}" ]; then
+# 4. 스왑 4GiB: 없거나 크기가 4GiB가 아니면 새로 만들고, 부팅 시 켜지게 /etc/fstab 에 한 번만 등록
+#    (JCloud 이미지에는 1GiB /swapfile 이 미리 있을 수 있다)
+if [ -f "${SWAP_FILE}" ] && [ "$(stat -c %s "${SWAP_FILE}")" -eq "${SWAP_BYTES}" ]; then
+    echo "스왑 파일이 이미 ${SWAP_SIZE} 입니다: ${SWAP_FILE}"
+else
+    if swapon --show=NAME --noheadings | grep -qx "${SWAP_FILE}"; then
+        sudo swapoff "${SWAP_FILE}"
+    fi
     echo "스왑 파일 ${SWAP_SIZE} 를 만듭니다."
+    sudo rm -f "${SWAP_FILE}"
     sudo fallocate -l "${SWAP_SIZE}" "${SWAP_FILE}"
     sudo chmod 600 "${SWAP_FILE}"
     sudo mkswap "${SWAP_FILE}"
-else
-    echo "스왑 파일이 이미 있습니다: ${SWAP_FILE}"
 fi
 if ! swapon --show=NAME --noheadings | grep -qx "${SWAP_FILE}"; then
     sudo swapon "${SWAP_FILE}"
