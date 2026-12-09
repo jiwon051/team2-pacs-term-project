@@ -237,9 +237,9 @@ def _fake_login(email, password, get_user):
 
 
 def _open_worklist(monkeypatch, worklist):
-    """가짜 로그인·가짜 내 과제를 넣고 로그인해서 S-02를 연다."""
+    """가짜 로그인·가짜 내 과제를 넣고 로그인해서 S-02를 연다. worklist 가 함수면 그 함수로 조회한다."""
     monkeypatch.setattr(auth, "login", _fake_login)
-    monkeypatch.setattr(db, "list_my_worklist", lambda user: worklist)
+    monkeypatch.setattr(db, "list_my_worklist", worklist if callable(worklist) else lambda user: worklist)
     app = AppTest.from_file(APP_FILE, default_timeout=30).run()
     app.text_input[0].input("a@test.com")
     app.text_input[1].input("pw")
@@ -278,3 +278,15 @@ def test_page_shows_empty_messages(monkeypatch):
         "제출한 과제가 없습니다.",
         "피드백을 받은 과제가 없습니다.",
     ]
+
+
+def test_page_load_failure_shows_message_only(monkeypatch, caplog):
+    def broken(user):
+        """Firestore 연결이 끊긴 것처럼 예외를 던진다."""
+        raise RuntimeError("firestore down")
+
+    app = _open_worklist(monkeypatch, broken)
+    assert not app.exception
+    assert [e.value for e in app.error] == ["데이터를 불러오지 못했습니다. 잠시 후 다시 시도해 주세요."]
+    assert len(app.tabs) == 0
+    assert "student_worklist.main uid=sA RuntimeError(firestore down)" in caplog.text

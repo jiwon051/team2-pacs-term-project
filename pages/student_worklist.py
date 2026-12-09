@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import logging
 from pathlib import Path
 
 import pandas as pd
@@ -30,6 +31,8 @@ EMPTY_MESSAGES = {
     TAB_FEEDBACK: "피드백을 받은 과제가 없습니다.",
 }
 MOCK_LABEL = "모의 데이터"
+# 읽기 실패 문구. 문서(06 4.8)·pacs/status.py 에 아직 없어 임시로 여기 둔다 (B가 status.py 에 넣으면 그 상수로 바꾼다)
+MSG_LOAD_FAILED = "데이터를 불러오지 못했습니다. 잠시 후 다시 시도해 주세요."
 
 
 def table_for(tab: str, rows: list[dict]) -> pd.DataFrame:
@@ -85,6 +88,10 @@ def main() -> None:
         worklist = db.list_my_worklist(user)
     except PermissionDenied as e:
         st.error(e.message)
+        st.stop()
+    except Exception as e:  # Firestore 연결·인증 실패 등: 화면에는 안내 문구만, 내용은 서버 콘솔에 (01 규칙서 11.1)
+        logging.getLogger(__name__).error("student_worklist.main uid=%s %s(%s)", user.get("uid"), type(e).__name__, e)
+        st.error(MSG_LOAD_FAILED)
         st.stop()
     tabs = st.tabs([f"{tab} ({len(worklist[tab])})" for tab in STUDENT_TABS])
     for area, tab in zip(tabs, STUDENT_TABS):
