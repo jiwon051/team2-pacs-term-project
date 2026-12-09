@@ -30,3 +30,21 @@ def test_processing_defaults_are_allowed_values():
                 assert spec["default"] in spec["values"]
             else:
                 assert spec["min"] <= spec["default"] <= spec["max"]
+
+
+def test_answer_filter_none_differs_from_labels():
+    """정답 판단 검색의 "정답 없음" 값이 판단 코드와 겹치지 않는지 확인한다."""
+    assert config.ANSWER_FILTER_NONE not in config.LABELS
+
+
+def test_overlay_styles_match_screen_spec():
+    """겹침 표시 색·굵기가 화면 명세서 5.5와 같고, 선 모양이 서로 다른지 확인한다."""
+    assert config.OVERLAY_ANSWER == {"color": "#22C55E", "width": 3, "dash": "solid"}
+    assert config.OVERLAY_AI == {"color": "#F97316", "width": 2, "dash": "dash"}
+    assert config.OVERLAY_ROI == {"color": "#FACC15", "width": 2, "dash": "solid"}
+    assert config.OVERLAY_CHECKED_ZONE == {"color": "#3B82F6", "opacity": 0.35}
+    assert config.OVERLAY_ZONE_GRID["color"] == "#9CA3AF"
+    # 색을 구분하기 어려워도 알아보게, 점선끼리는 모양이 다르다 (5.5)
+    assert config.OVERLAY_AI["dash"] != config.OVERLAY_ZONE_GRID["dash"]
+    assert "solid" not in (config.OVERLAY_AI["dash"], config.OVERLAY_ZONE_GRID["dash"])
+    assert config.VIEWER_ZOOM_OUT == 2  # [축소]는 범위를 2배로 (5.2)
