@@ -78,6 +78,7 @@ LABEL_NORMAL = "normal"
 LABEL_PNEUMONIA = "pneumonia"
 LABELS = (LABEL_NORMAL, LABEL_PNEUMONIA)
 LABEL_NAMES = {LABEL_NORMAL: "정상", LABEL_PNEUMONIA: "폐렴 의심"}
+ANSWER_FILTER_NONE = "none"  # 케이스 목록 정답 판단 검색의 "정답 없음" (화면 명세서 7.6)
 
 # ---------------------------------------------------------------------------
 # 구역 (환자 기준 우·좌 × 상·중·하). 저장할 때 늘 이 순서로 정렬한다.

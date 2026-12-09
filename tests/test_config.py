@@ -32,6 +32,11 @@ def test_processing_defaults_are_allowed_values():
                 assert spec["min"] <= spec["default"] <= spec["max"]
 
 
+def test_answer_filter_none_differs_from_labels():
+    """정답 판단 검색의 "정답 없음" 값이 판단 코드와 겹치지 않는지 확인한다."""
+    assert config.ANSWER_FILTER_NONE not in config.LABELS
+
+
 def test_overlay_styles_match_screen_spec():
     """겹침 표시 색·굵기가 화면 명세서 5.5와 같고, 선 모양이 서로 다른지 확인한다."""
     assert config.OVERLAY_ANSWER == {"color": "#22C55E", "width": 3, "dash": "solid"}
