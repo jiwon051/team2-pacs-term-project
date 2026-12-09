@@ -26,6 +26,7 @@ from google.cloud.firestore_v1.base_query import FieldFilter
 from pacs.config import (
     ASSIGNED,
     CANCELLED,
+    CASE_PENDING_ANSWER,
     FIREBASE_CREDENTIALS,
     KST,
     ROLE_INSTRUCTOR,
@@ -41,7 +42,9 @@ from pacs.status import (
     check_cancel,
     check_role,
     check_transition,
+    check_view_answer,
     make_history,
+    state_message,
 )
 
 logger = logging.getLogger("pacs.db")
@@ -179,6 +182,55 @@ def _set_status(tx, user: dict, ref, current: Optional[dict], to_status: str, fi
 def get_user(uid: str) -> Optional[dict]:
     """로그인할 때 본인 uid의 users 문서를 읽는다. 없으면 None (요청 사용자 검사 없음, 03 8장)."""
     return _get(USERS, uid)
+
+
+# ai_results 문서에 저장하는 필드 (02 데이터 명세서 1.10, history 제외)
+_AI_RESULT_FIELDS = (
+    "model", "version", "source", "input_size", "threshold", "boxes", "zones",
+    "ai_label", "status", "error", "inference_ms", "run_at",
+)
+
+
+@db_function
+def save_ai_result(user, case_id: str, result: dict) -> None:
+    """AI 실행 결과를 ai_results/{케이스ID}에 저장한다. 이미 있으면 이전 결과를 history 에 쌓는다 (05 14장)."""
+    check_role(user, ROLE_INSTRUCTOR)
+
+    def work(tx):
+        """케이스가 정답 대기인지 다시 확인하고 결과를 바꿔 쓴다."""
+        case = _get_in_tx(tx, _ref(CASES, case_id))
+        if case is None:
+            raise InvalidState(MSG_NOT_FOUND)
+        if case.get("status") != CASE_PENDING_ANSWER:
+            raise InvalidState(state_message(case.get("status")))
+        ref = _ref(AI_RESULTS, case_id)
+        old = _get_in_tx(tx, ref)
+
+        data = {k: result.get(k) for k in _AI_RESULT_FIELDS}
+        data["run_at"] = SERVER_TIME
+        history = list(old.get("history", [])) if old else []
+        if old:
+            history.append({k: v for k, v in old.items() if k not in ("history", "id")})
+        data["history"] = history
+        # AI 다시 실행은 상태 변경이 아니므로 status_history 에 쓰지 않는다 (03 12장)
+        tx.set(ref, data)
+
+    run_transaction(work)
+
+
+@db_function
+def get_ai_result(user, case_id: str, assignment_id: Optional[str] = None) -> Optional[dict]:
+    """AI 결과를 읽는다. 지도자는 항상, 실습생은 본인 배정이 채점 완료·피드백 완료일 때 최신 결과만 받는다."""
+    check_role(user, ROLE_INSTRUCTOR, ROLE_STUDENT)
+    if user["role"] == ROLE_STUDENT:
+        assignment = _get(ASSIGNMENTS, assignment_id) if assignment_id else None
+        if assignment is None or assignment.get("case_id") != case_id:
+            raise PermissionDenied()
+        check_view_answer(user, assignment)
+    result = _get(AI_RESULTS, case_id)
+    if result is not None and user["role"] == ROLE_STUDENT:
+        result.pop("history", None)
+    return result
 
 
 
