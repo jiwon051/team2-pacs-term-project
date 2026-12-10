@@ -2,11 +2,13 @@
 
 from __future__ import annotations
 
+from datetime import datetime, timezone
 from typing import Optional
 
 import streamlit as st
 
 from pacs import auth
+from pacs.config import KST, STATUS_COLORS, STATUS_NAMES, TIME_FORMAT
 from pacs.status import MSG_NOT_LOGGED_IN, MSG_PERMISSION
 
 # 로그인 화면에 "로그인이 필요합니다."를 띄우라는 표시 (세션 키)
@@ -35,3 +37,25 @@ def require_login(*roles: str) -> dict:
         st.error(MSG_PERMISSION)
         st.stop()
     return user
+
+
+def format_time(value: Optional[datetime]) -> str:
+    """저장된 시각을 한국 시간 "YYYY-MM-DD HH:mm" 으로 바꾼다. 없으면 빈 글자 (N-10, 화면 명세서 4.2)."""
+    if value is None:
+        return ""
+    if value.tzinfo is None:  # 시간대가 없으면 UTC로 본다 (Firestore는 UTC로 저장)
+        value = value.replace(tzinfo=timezone.utc)
+    return value.astimezone(KST).strftime(TIME_FORMAT)
+
+
+def status_label(status: Optional[str]) -> str:
+    """상태 코드를 화면 이름으로 바꾼다 (화면 명세서 4.3)."""
+    return STATUS_NAMES.get(status, status or "")
+
+
+def status_cell_style(label: str) -> str:
+    """표의 상태 칸 글자를 상태 배지 색으로 칠하는 CSS를 돌려준다 (화면 명세서 4.3)."""
+    for code, name in STATUS_NAMES.items():
+        if name == label:
+            return f"color: {STATUS_COLORS[code]}; font-weight: 600"
+    return ""
