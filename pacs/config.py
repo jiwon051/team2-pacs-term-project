@@ -186,3 +186,4 @@ OVERLAY_ZONE_GRID = {"color": "#9CA3AF", "width": 1, "dash": "dot"} # 구역 경
 VIEWER_ZOOM_OUT = 2               # [축소] 한 번에 넓히는 배율
 VIEWER_CORNER_COLOR = "#D1D5DB"   # 영상 귀퉁이 정보 글자색 (밝은 회색)
 VIEWER_CORNER_FONT_SIZE = 12      # 영상 귀퉁이 정보 글자 크기 (작은 글씨)
+VIEWER_HEIGHT = 700               # 뷰어 영상 칸 높이(px)
