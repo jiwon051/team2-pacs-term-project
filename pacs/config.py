@@ -86,6 +86,8 @@ STUDENT_TABS = {
 # 내 과제(S-02)에서 줄을 고르면 여는 화면 파일 (화면 명세서 7.2)
 REVIEW_PAGE = "pages/student_review.py"  # S-03 판독
 REPORT_PAGE = "pages/report.py"  # S-04 판독 리포트
+# 케이스 목록(S-06)의 [정답 입력]·[정답 보기·수정]이 여는 화면 파일 (화면 명세서 7.6)
+ANSWER_PAGE = "pages/instructor_answer.py"  # S-08 정답 입력
 
 # ---------------------------------------------------------------------------
 # 판단
