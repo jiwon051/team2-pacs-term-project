@@ -29,10 +29,16 @@ from pacs.config import (
     ASSIGNED,
     CANCELLED,
     CASE_PENDING_ANSWER,
+    FEEDBACK_DONE,
     FIREBASE_CREDENTIALS,
+    GRADED,
     KST,
     ROLE_INSTRUCTOR,
     ROLE_STUDENT,
+    STUDENT_TABS,
+    TAB_FEEDBACK,
+    TAB_GRADED,
+    TAB_UNREAD,
 )
 from pacs.status import (
     MSG_ALREADY_ASSIGNED,
@@ -43,11 +49,13 @@ from pacs.status import (
     check_assign,
     check_cancel,
     check_role,
+    check_submit,
     check_transition,
     check_view_answer,
     make_history,
     state_message,
 )
+from pacs.report import make_attempt, make_roi_stats
 
 logger = logging.getLogger("pacs.db")
 
@@ -279,6 +287,70 @@ def recalc_ai_threshold(user, threshold: float) -> int:
     return run_transaction(work)
 
 
+# 내 과제 탭별 정렬 기준 시각 (화면 명세서 7.2): 미판독 = 배정 시각, 판독 완료 = 제출 시각, 피드백 완료 = 코멘트 시각
+_WORKLIST_SORT_KEYS = {
+    TAB_UNREAD: "assigned_at",
+    TAB_GRADED: "submitted_at",
+    TAB_FEEDBACK: "commented_at",
+}
+
+
+def _latest_attempts(attempts: list[dict]) -> dict:
+    """배정 ID마다 제출 차수가 가장 큰 판독 리포트 하나를 고른다."""
+    latest = {}
+    for attempt in attempts:
+        key = attempt.get("assignment_id")
+        if key not in latest or attempt.get("attempt_no", 0) > latest[key].get("attempt_no", 0):
+            latest[key] = attempt
+    return latest
+
+
+def _get_many(collection: str, doc_ids) -> dict[str, dict]:
+    """문서 여러 개를 한 번에 읽어 {문서 ID: 내용}으로 돌려준다. 없는 문서는 빠진다."""
+    ids = list(dict.fromkeys(i for i in doc_ids if i))
+    if not ids:
+        return {}
+    docs = (_to_dict(s) for s in get_db().get_all([_ref(collection, i) for i in ids]))
+    return {d["id"]: d for d in docs if d}
+
+
+def _sort_newest(rows: list[dict], key: str) -> list[dict]:
+    """시각이 최신인 줄부터 놓는다. 시각이 없는 줄은 맨 뒤로 보낸다."""
+    with_time = sorted((r for r in rows if r.get(key) is not None), key=lambda r: r[key], reverse=True)
+    return with_time + [r for r in rows if r.get(key) is None]
+
+
+@db_function
+def list_my_worklist(user) -> dict[str, list[dict]]:
+    """실습생 본인 배정을 내 과제 탭(미판독·판독 완료·피드백 완료)으로 나눠 최신순으로 돌려준다 (R-14)."""
+    check_role(user, ROLE_STUDENT)
+    uid = user["uid"]
+    # 취소된 배정은 실습생에게 보이지 않는다 (03 13장)
+    assignments = [a for a in _query(ASSIGNMENTS, "student_uid", uid) if a.get("status") != CANCELLED]
+    attempts = _latest_attempts(_query(ATTEMPTS, "student_uid", uid))
+    # 케이스·피드백 코멘트는 한 건씩 읽지 않고 한 번에 묶어 읽는다 (다시 그릴 때마다 왕복이 늘지 않게)
+    cases = _get_many(CASES, (a.get("case_id") for a in assignments))
+    feedbacks = _get_many(FEEDBACK, (a["id"] for a in assignments if a.get("status") == FEEDBACK_DONE))
+    tabs = {tab: [] for tab in STUDENT_TABS}
+    for a in assignments:
+        tab = next((t for t, statuses in STUDENT_TABS.items() if a.get("status") in statuses), None)
+        if tab is None:
+            continue
+        case_id = a.get("case_id")
+        attempt = attempts.get(a["id"], {})
+        feedback = feedbacks.get(a["id"])
+        tabs[tab].append({
+            "assignment_id": a["id"],
+            "case_id": case_id,
+            "view_position": cases.get(case_id, {}).get("view_position"),
+            "status": a.get("status"),
+            "assigned_at": a.get("created_at"),
+            "submitted_at": attempt.get("submitted_at"),
+            "is_mock": bool(attempt.get("is_mock", False)),
+            "commented_at": (feedback or {}).get("created_at"),
+        })
+    return {tab: _sort_newest(rows, _WORKLIST_SORT_KEYS[tab]) for tab, rows in tabs.items()}
+
 
 # === B 구역 === 케이스 목록·배정·배정 취소·재배정, 제출 트랜잭션(submit_attempt)·정답 잠금, 판독 리포트 조회
 
@@ -381,7 +453,7 @@ def list_case_assignments(user, case_id: str) -> list[dict]:
 
 @db_function
 def assign_case(user, case_id: str, student_uids: list[str]) -> dict:
-    """케이스를 학생들에게 배정한다. 이미 받은 학생은 건너뛰고, 취소됐던 학생은 다시 배정한다 (03 13장)."""
+    """케이스를 학생들에게 배정한다. 이미 받은 학생은 건너뛰고 취소됐던 학생은 다시 배정한다 (03 13장)."""
     check_role(user, ROLE_INSTRUCTOR)
     uids = list(dict.fromkeys(student_uids or []))
 
@@ -434,6 +506,36 @@ def cancel_assignment(user, assignment_id: str) -> None:
         _set_status(tx, user, ref, current, CANCELLED, {"updated_at": SERVER_TIME})
 
     run_transaction(work)
+
+
+@db_function
+def submit_attempt(user, assignment_id: str, view_image) -> str:
+    """판독을 제출하고 판독 리포트 ID를 돌려준다. 채점 완료 전환, draft 비우기, 정답 잠금도 같이 한다."""
+    # view_image: 화면에 띄운 보기용 영상. ROI 통계를 여기서 다시 잰다
+    check_role(user, ROLE_STUDENT)
+
+    def work(tx):
+        """배정과 정답을 다시 읽고, 판독 중일 때만 제출한다."""
+        ref = _ref(ASSIGNMENTS, assignment_id)
+        assignment = _get_in_tx(tx, ref)
+        if assignment is None:
+            raise InvalidState(MSG_NOT_FOUND)
+        draft = assignment.get("draft") or {}
+        check_submit(user, assignment, draft.get("label"))
+        answer_ref = _ref(ANSWER_KEYS, assignment["case_id"])
+        answer = _get_in_tx(tx, answer_ref)
+        if answer is None:
+            raise InvalidState(MSG_NOT_FOUND)
+
+        attempt = make_attempt(assignment, draft, answer, make_roi_stats(view_image, draft))
+        attempt["submitted_at"] = SERVER_TIME
+        attempt_ref = _ref(ATTEMPTS)
+        tx.set(attempt_ref, attempt)
+        _set_status(tx, user, ref, assignment, GRADED, {"draft": {}, "updated_at": SERVER_TIME})
+        tx.update(answer_ref, {"locked": True})
+        return attempt_ref.id
+
+    return run_transaction(work)
 
 
 # === C 구역 === 케이스 등록·번호표(meta/counters), 정답 확정·수정(answer_keys), 피드백 코멘트(feedback), 피드백 대기·완료 업무
