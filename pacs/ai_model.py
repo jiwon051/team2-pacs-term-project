@@ -149,6 +149,18 @@ def load_model():
     return open_model()
 
 
+@st.cache_resource(show_spinner=False)
+def warm_up_model() -> bool:
+    """앱이 켜진 뒤 처음 한 번 모델을 내려받고 불러온다. 실패해도 앱은 계속 쓰고 기록만 남긴다."""
+    # 실패해도 다시 시도하지 않는다. 케이스 등록 때 run_inference 가 load_model 로 다시 시도한다.
+    try:
+        load_model()
+    except ModelError as e:
+        logger.error("ai_model.warm_up_model 실패: %s", e.reason)
+        return False
+    return True
+
+
 # ---------------------------------------------------------------------------
 # 임계값·판단 (계산·처리 규칙 12장)
 # ---------------------------------------------------------------------------
