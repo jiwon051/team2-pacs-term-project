@@ -267,6 +267,34 @@ def test_failed_load_is_not_cached(data_dir, monkeypatch):
     assert len(calls) == 2
 
 
+@pytest.fixture
+def warm_cache():
+    """앱 시작 준비 캐시를 앞뒤로 비운다."""
+    ai_model.warm_up_model.clear()
+    yield
+    ai_model.warm_up_model.clear()
+
+
+def test_warm_up_loads_model_once(warm_cache, monkeypatch):
+    """앱이 켜진 뒤 처음 한 번만 모델을 불러오고, 그 뒤 호출은 캐시를 쓴다."""
+    calls = []
+    monkeypatch.setattr(ai_model, "load_model", lambda: calls.append(1) or FakeModel())
+    assert ai_model.warm_up_model() is True
+    assert ai_model.warm_up_model() is True
+    assert len(calls) == 1
+
+
+def test_warm_up_failure_is_logged_not_raised(warm_cache, monkeypatch, caplog):
+    """모델을 준비하지 못해도 예외를 던지지 않고 False 와 실패 이유를 기록한다."""
+    def fail():
+        raise ai_model.ModelError(ai_model.ERR_NO_MODEL)
+
+    monkeypatch.setattr(ai_model, "load_model", fail)
+    with caplog.at_level("ERROR", logger="pacs.ai_model"):
+        assert ai_model.warm_up_model() is False
+    assert "ai_model.warm_up_model 실패: 모델 파일이 없음" in caplog.text
+
+
 def test_sha_mismatch_is_failed(data_dir):
     """모델 파일 SHA-256이 다르면 불러오지 않고 실패로 돌려준다."""
     path = ai_model.model_path()

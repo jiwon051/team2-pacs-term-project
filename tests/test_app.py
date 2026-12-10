@@ -6,7 +6,7 @@ import pytest
 from streamlit.runtime.pages_manager import PagesManager
 from streamlit.testing.v1 import AppTest
 
-from pacs import auth, db
+from pacs import ai_model, auth, db
 from pacs.config import ROLE_NAMES, ROLE_STUDENT, STUDENT_TABS
 from pacs.status import MSG_NOT_LOGGED_IN
 from ui.common import _LOGIN_NOTICE_KEY
@@ -21,6 +21,19 @@ def _fake_login(email, password, get_user):
     if password != GOOD_PASSWORD:
         raise auth.LoginFailed(auth.MSG_WRONG_PASSWORD)
     return dict(STUDENT)
+
+
+def _no_model():
+    """실제 모델을 내려받지 않게, 모델 준비가 실패한 것처럼 만든다."""
+    raise ai_model.ModelError(ai_model.ERR_NO_MODEL)
+
+
+@pytest.fixture
+def model_cache():
+    """앱 시작 준비 캐시를 앞뒤로 비운다."""
+    ai_model.warm_up_model.clear()
+    yield
+    ai_model.warm_up_model.clear()
 
 
 def _no_pages_directory(monkeypatch) -> None:
@@ -39,13 +52,24 @@ def _no_pages_directory(monkeypatch) -> None:
 
 
 @pytest.fixture
-def app(monkeypatch):
-    """가짜 로그인을 넣고 앱을 한 번 실행한 AppTest."""
+def app(monkeypatch, model_cache):
+    """가짜 로그인을 넣고, 모델 준비는 실패하게 해 둔 채 앱을 한 번 실행한 AppTest."""
     _no_pages_directory(monkeypatch)
     monkeypatch.setattr(auth, "login", _fake_login)
+    monkeypatch.setattr(ai_model, "load_model", _no_model)
     # 로그인 뒤 첫 화면(S-02)이 Firestore를 읽지 않게 빈 내 과제를 넣는다
     monkeypatch.setattr(db, "list_my_worklist", lambda user: {tab: [] for tab in STUDENT_TABS})
     return AppTest.from_file(APP_FILE, default_timeout=30).run()
+
+
+def test_app_prepares_model_once_on_start(monkeypatch, model_cache):
+    """앱이 켜진 뒤 첫 실행에서 모델을 한 번 준비하고, 다시 실행해도 또 불러오지 않는다."""
+    calls = []
+    monkeypatch.setattr(ai_model, "load_model", lambda: calls.append(1) or object())
+    at = AppTest.from_file(APP_FILE, default_timeout=30).run()
+    at.run()
+    assert not at.exception
+    assert len(calls) == 1
 
 
 def _submit(at, password):
@@ -57,6 +81,7 @@ def _submit(at, password):
 
 
 def test_login_page_shows_form(app):
+    # 모델 준비가 실패해도 로그인 화면은 그대로 열린다
     assert not app.exception
     assert [t.value for t in app.title] == ["교육용 흉부 X-ray 판독 연습 PACS"]
     assert [t.label for t in app.text_input] == ["이메일", "비밀번호"]
