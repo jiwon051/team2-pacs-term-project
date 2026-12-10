@@ -352,6 +352,28 @@ def list_my_worklist(user) -> dict[str, list[dict]]:
     return {tab: _sort_newest(rows, _WORKLIST_SORT_KEYS[tab]) for tab, rows in tabs.items()}
 
 
+# 결과 표(S-11) 계산에 쓰는 필드만 남긴다 (캐시에 해설·ROI 같은 큰 값을 담지 않게)
+_RESULTS_FIELDS = {
+    "students": ("id", "name"),
+    "assignments": ("id", "case_id", "student_uid", "status"),
+    "attempts": ("id", "assignment_id", "case_id", "student_uid", "attempt_no", "score", "is_mock"),
+    "answers": ("id", "label"),
+}
+
+
+@db_function
+def load_results(user) -> dict[str, list[dict]]:
+    """결과 표용으로 실습생·배정·판독 리포트·정답을 읽어 돌려준다. 지도자만 볼 수 있다 (R-23, 03 7장)."""
+    check_role(user, ROLE_INSTRUCTOR)
+    data = {
+        "students": _query(USERS, "role", ROLE_STUDENT),
+        "assignments": _all(ASSIGNMENTS),
+        "attempts": _all(ATTEMPTS),
+        "answers": _all(ANSWER_KEYS),
+    }
+    return {name: [{k: d.get(k) for k in _RESULTS_FIELDS[name]} for d in docs] for name, docs in data.items()}
+
+
 # === B 구역 === 케이스 목록·배정·배정 취소·재배정, 제출 트랜잭션(submit_attempt)·정답 잠금, 판독 리포트 조회
 
 # 정답 판단 검색에서 "정답 없음"을 고를 때 쓰는 값
