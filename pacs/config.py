@@ -167,6 +167,15 @@ AI_THRESHOLD = 0.1  # 임시 값. 임계값 실험(계산·처리 규칙 12.1) �
 AI_DONE = "done"
 AI_FAILED = "failed"
 TORCH_THREADS = 2
+THRESHOLD_CANDIDATES = (0.1, 0.2, 0.3, 0.4, 0.5)  # 임계값 실험에서 비교할 값 (계산·처리 규칙 12.1)
+
+# 시연 케이스 목록 파일 (데이터 명세서 11장). 원본 폴더 안에 있고, 박스 1개당 한 줄 (정상은 박스 칸이 빈 줄)
+DEMO_CSV = "cases30.csv"
+CSV_PATIENT_ID = "patientId"
+CSV_X = "x"
+CSV_Y = "y"
+CSV_W = "width"
+CSV_H = "height"
 
 # ---------------------------------------------------------------------------
 # 시간 (화면 표시는 한국 시간)
