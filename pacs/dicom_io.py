@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import logging
+import re
 from io import BytesIO
 from pathlib import Path
 from typing import BinaryIO, Union
@@ -12,9 +13,6 @@ import numpy as np
 import pydicom
 from PIL import Image
 from pydicom.dataset import Dataset
-from pydicom.errors import InvalidDicomError
-from pydicom.multival import MultiValue
-from pydicom.pixel_data_handlers.util import apply_modality_lut
 
 from pacs.config import MAX_UPLOAD_MB
 
@@ -22,7 +20,7 @@ logger = logging.getLogger("pacs.dicom_io")
 
 MAX_UPLOAD_BYTES = MAX_UPLOAD_MB * 1024 * 1024
 
-# 사용자 안내 메시지 (01 규칙서 11.1, 04 요구사항 명세서 R-04)
+# 화면 안내 메시지 (05 계산·처리 규칙 2장)
 MSG_INVALID_EXT = "DICOM 파일이 아니라서 등록할 수 없습니다. .dcm 파일을 올려 주세요."
 MSG_FILE_TOO_LARGE = "파일이 너무 큽니다. 20MB 이하 파일을 올려 주세요."
 MSG_UNREADABLE_DICOM = "파일을 열 수 없습니다. 손상되었거나 지원하지 않는 DICOM 형식입니다."
@@ -43,26 +41,14 @@ def compute_sha256(raw_bytes: bytes) -> str:
     return hashlib.sha256(raw_bytes).hexdigest()
 
 
-def _first_number(value) -> float | None:
-    """단일 숫자 또는 MultiValue에서 첫 번째 실수 값을 꺼낸다."""
-    if value is None:
-        return None
-    if isinstance(value, MultiValue):
-        return float(value[0]) if len(value) > 0 else None
-    try:
-        return float(value)
-    except (TypeError, ValueError):
-        return None
-
-
 def validate_and_read_dataset(raw_bytes: bytes, filename: str) -> Dataset:
-    """업로드된 파일의 4종 검사를 수행하고 유효한 pydicom Dataset을 돌려준다.
+    """업로드된 파일의 4종 검사를 순서대로 수행하고 유효한 pydicom Dataset을 돌려준다.
 
-    검사 순서 (계산·처리 규칙 2장, R-04):
-    1. 확장자(.dcm) 검사
-    2. 파일 크기(20MB 이하) 검사
-    3. DICOM 파일 열림 여부 검사
-    4. 영상 데이터(PixelData) 존재 및 2D 배열 변환 가능 여부 검사
+    검사 순서 (05 계산·처리 규칙 2장):
+    1. 확장자(.dcm, 대소문자 무시)
+    2. 용량(20MB 이하)
+    3. 열기(pydicom 읽기 및 픽셀 디코딩 가능 여부, 지원하지 않는 압축 포함)
+    4. 영상 데이터(PixelData 존재 여부)
     """
     # 1. 확장자 검사
     if not filename or Path(filename).suffix.lower() != ".dcm":
@@ -78,64 +64,64 @@ def validate_and_read_dataset(raw_bytes: bytes, filename: str) -> Dataset:
         logger.warning("dicom_io.validate_open empty file filename=%s", filename)
         raise DicomValidationError(MSG_UNREADABLE_DICOM, code="unreadable_dicom")
 
-    # 3. DICOM 열림 여부 검사
+    # 3. 열기 검사 (pydicom 파싱)
     try:
         ds = pydicom.dcmread(BytesIO(raw_bytes), force=False)
-    except (InvalidDicomError, Exception) as exc:
+    except Exception as exc:
         logger.warning("dicom_io.validate_open failed filename=%s err=%s", filename, exc)
         raise DicomValidationError(MSG_UNREADABLE_DICOM, code="unreadable_dicom") from exc
 
-    # 4. 영상 데이터 존재 여부 검사
+    # 4. 영상 데이터(PixelData) 존재 여부 검사
     if "PixelData" not in ds:
         logger.warning("dicom_io.validate_pixel missing PixelData filename=%s", filename)
         raise DicomValidationError(MSG_NO_PIXEL_DATA, code="no_pixel_data")
 
+    # 3. 열기 검사 (픽셀 꺼내기 및 지원하지 않는 압축 거절)
     try:
         arr = ds.pixel_array
     except Exception as exc:
-        logger.warning("dicom_io.validate_pixel decode failed filename=%s err=%s", filename, exc)
-        raise DicomValidationError(MSG_NO_PIXEL_DATA, code="no_pixel_data") from exc
+        logger.warning("dicom_io.validate_decode failed filename=%s err=%s", filename, exc)
+        raise DicomValidationError(MSG_UNREADABLE_DICOM, code="unreadable_dicom") from exc
 
     if arr is None or arr.size == 0 or arr.ndim < 2:
-        logger.warning("dicom_io.validate_pixel empty array filename=%s", filename)
-        raise DicomValidationError(MSG_NO_PIXEL_DATA, code="no_pixel_data")
+        logger.warning("dicom_io.validate_decode empty array filename=%s", filename)
+        raise DicomValidationError(MSG_UNREADABLE_DICOM, code="unreadable_dicom")
 
     return ds
 
 
 def dicom_to_uint8(ds: Dataset) -> np.ndarray:
-    """DICOM 영상 데이터를 2차원 uint8(0~255) 배열로 정규화한다.
+    """DICOM 영상 데이터를 2차원 uint8(0~255) 배열로 맞춘다 (05 계산·처리 규칙 1.2장).
 
-    - Modality LUT(RescaleSlope/Intercept) 적용
-    - WindowCenter / WindowWidth가 있으면 윈도우 정규화 적용
-    - MONOCHROME1(뼈가 어둡고 폐가 밝은 형식)은 흑백 반전하여 표준 표시로 통일
+    - 8비트이고 값이 0~255 안이면 그대로 쓴다.
+    - 그 밖(12·16비트 등)은 최솟값~최댓값으로 선형 정규화 후 반올림한다.
+    - 창(WindowCenter/Width) 값은 쓰지 않는다.
+    - MONOCHROME1이면 255 - 값으로 반전한다.
     """
-    arr = apply_modality_lut(ds.pixel_array, ds).astype(np.float32)
+    arr = ds.pixel_array
 
-    # 다중 프레임이면 첫 프레임을 사용
     if arr.ndim == 3:
         if arr.shape[-1] in (3, 4):
             arr = arr[..., :3].mean(axis=-1)
         else:
             arr = arr[0]
 
-    wc = _first_number(getattr(ds, "WindowCenter", None))
-    ww = _first_number(getattr(ds, "WindowWidth", None))
+    bits_allocated = int(getattr(ds, "BitsAllocated", 0) or 0)
+    is_8bit = arr.dtype == np.uint8 or (
+        bits_allocated == 8 and float(np.min(arr)) >= 0 and float(np.max(arr)) <= 255
+    )
 
-    if wc is not None and ww is not None and ww > 0:
-        low = wc - ww / 2.0
-        high = wc + ww / 2.0
-        arr = np.clip(arr, low, high)
-        norm = (arr - low) / (high - low) * 255.0
+    if is_8bit:
+        img_uint8 = arr.astype(np.uint8, copy=True)
     else:
-        min_val = float(np.min(arr))
-        max_val = float(np.max(arr))
+        arr_f = arr.astype(np.float32)
+        min_val = float(np.min(arr_f))
+        max_val = float(np.max(arr_f))
         if max_val > min_val:
-            norm = (arr - min_val) / (max_val - min_val) * 255.0
+            norm = (arr_f - min_val) / (max_val - min_val) * 255.0
         else:
-            norm = np.zeros_like(arr, dtype=np.float32)
-
-    img_uint8 = np.clip(np.rint(norm), 0, 255).astype(np.uint8)
+            norm = np.zeros_like(arr_f, dtype=np.float32)
+        img_uint8 = np.clip(np.rint(norm), 0, 255).astype(np.uint8)
 
     photometric = str(getattr(ds, "PhotometricInterpretation", "") or "").strip().upper()
     if photometric == "MONOCHROME1":
@@ -144,61 +130,44 @@ def dicom_to_uint8(ds: Dataset) -> np.ndarray:
     return img_uint8
 
 
-def dicom_to_rgb(ds: Dataset) -> np.ndarray:
-    """AI 추론 입력용 3채널 RGB(H, W, 3) uint8 배열로 변환한다."""
-    gray = dicom_to_uint8(ds)
-    return np.stack([gray, gray, gray], axis=-1)
-
-
 def uint8_to_png_bytes(img_uint8: np.ndarray) -> bytes:
     """2차원 uint8 영상을 보기용 PNG 바이트로 인코딩한다."""
-    pil_img = Image.fromarray(img_uint8, mode="L")
+    pil_img = Image.fromarray(img_uint8)
     buf = BytesIO()
     pil_img.save(buf, format="PNG")
     return buf.getvalue()
 
 
-def _format_patient_age(raw_age) -> str:
-    """DICOM PatientAge 값(예: '045Y')을 읽기 쉬운 나이 문자열로 정리한다."""
+def _parse_patient_age(raw_age) -> int | None:
+    """DICOM PatientAge 값에서 숫자만 꺼내 정수로 반환한다 ('058Y' -> 58, '15' -> 15, 없으면 None)."""
     if raw_age is None:
-        return ""
-    text = str(raw_age).strip().upper()
-    if not text:
-        return ""
-    if text.endswith("Y") and text[:-1].isdigit():
-        return f"{int(text[:-1])}세"
-    if text.isdigit():
-        return f"{int(text)}세"
-    return text
+        return None
+    match = re.search(r"\d+", str(raw_age))
+    if not match:
+        return None
+    return int(match.group())
 
 
 def extract_metadata(ds: Dataset, img_uint8: np.ndarray) -> dict:
-    """케이스 저장에 필요한 촬영 정보만 추출한다. 이름 등 개인정보 태그는 제외한다 (R-03)."""
+    """케이스 저장에 필요한 촬영 정보만 추출한다. 이름 등 개인정보 태그는 제외한다 (05 1.3장, 02 1.4장)."""
     height, width = int(img_uint8.shape[0]), int(img_uint8.shape[1])
-    view_position = str(getattr(ds, "ViewPosition", "") or "").strip().upper()
-    patient_sex = str(getattr(ds, "PatientSex", "") or "").strip().upper()
-    patient_age = _format_patient_age(getattr(ds, "PatientAge", None))
+    source_id = str(getattr(ds, "PatientID", "") or "").strip()
+    view_position = str(getattr(ds, "ViewPosition", "") or "").strip()
+    age = _parse_patient_age(getattr(ds, "PatientAge", None))
+    sex = str(getattr(ds, "PatientSex", "") or "").strip()
 
     return {
+        "source_id": source_id,
         "view_position": view_position,
-        "patient_age": patient_age,
-        "patient_sex": patient_sex,
+        "age": age,
+        "sex": sex,
         "width": width,
         "height": height,
     }
 
 
 def read_dicom(source: Union[bytes, Path, str, BinaryIO], filename: str | None = None) -> dict:
-    """DICOM 입력을 검사·변환하여 저장 및 AI 추론에 필요한 결과를 한 번에 반환한다.
-
-    반환 키:
-    - raw_bytes: 원본 .dcm 바이트
-    - file_sha256: 중복 검사용 SHA-256 해시
-    - metadata: view_position, patient_age, patient_sex, width, height (개인정보 제외)
-    - image_uint8: 2D (H, W) uint8 배열 (보기용·영상처리용)
-    - image_rgb: 3D (H, W, 3) uint8 배열 (AI 추론용)
-    - view_png_bytes: views/에 저장할 PNG 바이트
-    """
+    """DICOM 입력을 검사·변환하여 저장 및 AI 추론에 필요한 결과를 한 번에 반환한다."""
     if isinstance(source, (str, Path)):
         path = Path(source)
         resolved_name = filename or path.name
