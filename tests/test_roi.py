@@ -163,3 +163,26 @@ def test_roi_histogram_rejects_bad_roi():
     image = np.zeros((10, 10), dtype=np.uint8)
     with pytest.raises(ValueError, match=f"^{MSG_SMALL}$"):
         roi_histogram(image, roi(2, 2, 0, 3))
+
+
+# --- 모양이 잘못된 ROI·영상 (저장 데이터가 깨졌을 때) ---
+@pytest.mark.parametrize(
+    "roi",
+    [{}, {"x": 1, "y": 1, "w": 5}, {"x": 1.0, "y": 1, "w": 5, "h": 5}, {"x": True, "y": 1, "w": 5, "h": 5}, None, [1, 1, 5, 5]],
+)
+def test_check_roi_rejects_malformed_roi(roi):
+    """키가 빠졌거나 정수가 아닌(실수·bool) ROI는 TypeError·KeyError가 아니라 ValueError로 거절한다."""
+    with pytest.raises(ValueError, match="정수 x, y, w, h"):
+        check_roi(roi, 1024, 1024)
+
+
+def test_check_roi_accepts_numpy_integers():
+    """numpy 정수로 된 ROI도 통과한다."""
+    check_roi({"x": np.int64(1), "y": np.int32(1), "w": np.int64(5), "h": np.int64(5)}, 10, 10)
+
+
+@pytest.mark.parametrize("dtype", [np.float32, np.uint16, np.int32])
+def test_roi_histogram_rejects_non_uint8_image(dtype):
+    """uint8이 아닌 영상은 히스토그램을 만들지 않고 거절한다."""
+    with pytest.raises(ValueError, match="uint8"):
+        roi_histogram(np.zeros((4, 4), dtype=dtype), {"x": 0, "y": 0, "w": 2, "h": 2})

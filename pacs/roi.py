@@ -44,8 +44,16 @@ def box_from_points(xs: Sequence[float], ys: Sequence[float]) -> dict:
 # ---------------------------------------------------------------------------
 # 검사 (계산·처리 규칙 9.1). 범위를 먼저, 크기를 나중에 본다
 # ---------------------------------------------------------------------------
+def _is_integer(value) -> bool:
+    """bool을 뺀 정수(numpy 정수 포함)인지 확인한다."""
+    return isinstance(value, (int, np.integer)) and not isinstance(value, (bool, np.bool_))
+
+
 def check_roi(roi: dict, width: int, height: int) -> None:
     """ROI가 영상 안에 있고 크기가 1픽셀 이상인지 검사하고, 틀리면 화면 메시지로 ValueError를 던진다."""
+    # 저장 데이터가 깨졌을 때만 걸린다. 이 문장은 화면에 보이지 않고 로그에만 남긴다 (01 규칙서 11장)
+    if not isinstance(roi, dict) or not all(_is_integer(roi.get(k)) for k in ("x", "y", "w", "h")):
+        raise ValueError("ROI는 정수 x, y, w, h를 모두 가져야 합니다.")
     x, y, w, h = roi["x"], roi["y"], roi["w"], roi["h"]
     if x < 0 or y < 0 or x + w > width or y + h > height:
         raise ValueError(MSG_ROI_OUT_OF_RANGE)
@@ -71,5 +79,7 @@ def roi_stats(image: np.ndarray, roi: dict) -> dict:
 
 def roi_histogram(image: np.ndarray, roi: dict) -> np.ndarray:
     """ROI 안 픽셀 값을 0~255 256칸으로 센다 (화면 표시용, 저장하지 않음)."""
+    if image.dtype != np.uint8:
+        raise ValueError("영상은 uint8이어야 합니다.")
     pixels = _roi_pixels(image, roi)
     return np.bincount(pixels.ravel(), minlength=256)
