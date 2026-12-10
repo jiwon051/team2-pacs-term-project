@@ -538,6 +538,46 @@ def submit_attempt(user, assignment_id: str, view_image) -> str:
     return run_transaction(work)
 
 
+def _without_history(doc: Optional[dict]) -> Optional[dict]:
+    """history를 뺀 사본."""
+    if doc is None:
+        return None
+    return {k: v for k, v in doc.items() if k != "history"}
+
+
+@db_function
+def get_report(user, assignment_id: str) -> dict:
+    """판독 리포트에 필요한 문서를 읽는다."""
+    check_role(user, ROLE_INSTRUCTOR, ROLE_STUDENT)
+    assignment = _get(ASSIGNMENTS, assignment_id)
+    if assignment is None:
+        raise InvalidState(MSG_NOT_FOUND)
+    check_view_answer(user, assignment)
+    attempts = _query(ATTEMPTS, "assignment_id", assignment_id)
+    if not attempts:
+        raise InvalidState(MSG_NOT_FOUND)
+    attempt = max(attempts, key=lambda a: a.get("attempt_no", 0))
+
+    case_id = assignment["case_id"]
+    student = _get(USERS, assignment.get("student_uid")) or {}
+    answer = _get(ANSWER_KEYS, case_id)
+    ai = _get(AI_RESULTS, case_id)
+    feedback = _get(FEEDBACK, assignment_id)
+    author = _get(USERS, feedback.get("author")) if feedback else None
+    if user["role"] == ROLE_STUDENT:
+        answer, ai, feedback = _without_history(answer), _without_history(ai), _without_history(feedback)
+    return {
+        "assignment": assignment,
+        "attempt": attempt,
+        "case": _get(CASES, case_id) or {"id": case_id},
+        "student_name": student.get("name", ""),
+        "answer": answer,
+        "ai": ai,
+        "feedback": feedback,
+        "feedback_author": (author or {}).get("name", ""),
+    }
+
+
 # === C 구역 === 케이스 등록·번호표(meta/counters), 정답 확정·수정(answer_keys), 피드백 코멘트(feedback), 피드백 대기·완료 업무
 
 
