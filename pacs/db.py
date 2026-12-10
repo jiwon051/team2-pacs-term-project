@@ -28,6 +28,7 @@ from pacs.config import (
     CANCELLED,
     FEEDBACK_DONE,
     FIREBASE_CREDENTIALS,
+    GRADED,
     KST,
     ROLE_INSTRUCTOR,
     ROLE_STUDENT,
@@ -45,9 +46,11 @@ from pacs.status import (
     check_assign,
     check_cancel,
     check_role,
+    check_submit,
     check_transition,
     make_history,
 )
+from pacs.report import make_attempt, make_roi_stats
 
 logger = logging.getLogger("pacs.db")
 
@@ -352,7 +355,7 @@ def list_case_assignments(user, case_id: str) -> list[dict]:
 
 @db_function
 def assign_case(user, case_id: str, student_uids: list[str]) -> dict:
-    """케이스를 학생들에게 배정한다. 이미 받은 학생은 건너뛰고, 취소됐던 학생은 다시 배정한다 (03 13장)."""
+    """케이스를 학생들에게 배정한다. 이미 받은 학생은 건너뛰고 취소됐던 학생은 다시 배정한다 (03 13장)."""
     check_role(user, ROLE_INSTRUCTOR)
     uids = list(dict.fromkeys(student_uids or []))
 
@@ -405,6 +408,36 @@ def cancel_assignment(user, assignment_id: str) -> None:
         _set_status(tx, user, ref, current, CANCELLED, {"updated_at": SERVER_TIME})
 
     run_transaction(work)
+
+
+@db_function
+def submit_attempt(user, assignment_id: str, view_image) -> str:
+    """판독을 제출하고 판독 리포트 ID를 돌려준다. 채점 완료 전환, draft 비우기, 정답 잠금도 같이 한다."""
+    # view_image: 화면에 띄운 보기용 영상. ROI 통계를 여기서 다시 잰다
+    check_role(user, ROLE_STUDENT)
+
+    def work(tx):
+        """배정과 정답을 다시 읽고, 판독 중일 때만 제출한다."""
+        ref = _ref(ASSIGNMENTS, assignment_id)
+        assignment = _get_in_tx(tx, ref)
+        if assignment is None:
+            raise InvalidState(MSG_NOT_FOUND)
+        draft = assignment.get("draft") or {}
+        check_submit(user, assignment, draft.get("label"))
+        answer_ref = _ref(ANSWER_KEYS, assignment["case_id"])
+        answer = _get_in_tx(tx, answer_ref)
+        if answer is None:
+            raise InvalidState(MSG_NOT_FOUND)
+
+        attempt = make_attempt(assignment, draft, answer, make_roi_stats(view_image, draft))
+        attempt["submitted_at"] = SERVER_TIME
+        attempt_ref = _ref(ATTEMPTS)
+        tx.set(attempt_ref, attempt)
+        _set_status(tx, user, ref, assignment, GRADED, {"draft": {}, "updated_at": SERVER_TIME})
+        tx.update(answer_ref, {"locked": True})
+        return attempt_ref.id
+
+    return run_transaction(work)
 
 
 # === C 구역 === 케이스 등록·번호표(meta/counters), 정답 확정·수정(answer_keys), 피드백 코멘트(feedback), 피드백 대기·완료 업무
