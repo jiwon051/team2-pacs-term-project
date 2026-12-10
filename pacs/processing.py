@@ -87,6 +87,12 @@ def apply_processing(image: np.ndarray, algorithm: str, params: dict) -> np.ndar
     return result
 
 
+def update_used_processing(used: list[dict], algorithm: str, params: dict) -> list[dict]:
+    """사용한 처리 목록에 설정을 넣는다. 알고리즘마다 마지막 설정 1개, 다시 쓴 알고리즘은 맨 뒤로 (05 10.1)."""
+    kept = [item for item in used if item["algorithm"] != algorithm]
+    return kept + [{"algorithm": algorithm, "params": dict(params)}]
+
+
 # ---------------------------------------------------------------------------
 # === D 담당: CLAHE ===
 # ---------------------------------------------------------------------------

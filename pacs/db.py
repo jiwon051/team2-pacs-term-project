@@ -32,13 +32,16 @@ from pacs.config import (
     FEEDBACK_DONE,
     FIREBASE_CREDENTIALS,
     GRADED,
+    IN_REVIEW,
     KST,
+    LABELS,
     ROLE_INSTRUCTOR,
     ROLE_STUDENT,
     STUDENT_TABS,
     TAB_FEEDBACK,
     TAB_GRADED,
     TAB_UNREAD,
+    ZONES,
 )
 from pacs.status import (
     MSG_ALREADY_ASSIGNED,
@@ -48,14 +51,20 @@ from pacs.status import (
     assignment_id as make_assignment_id,
     check_assign,
     check_cancel,
+    check_open,
+    check_owner,
     check_role,
+    check_save_draft,
     check_submit,
     check_transition,
     check_view_answer,
     make_history,
     state_message,
 )
+from pacs.grading import sort_zones
+from pacs.processing import check_settings
 from pacs.report import make_attempt, make_roi_stats
+from pacs.roi import check_roi
 
 logger = logging.getLogger("pacs.db")
 
@@ -542,3 +551,98 @@ def submit_attempt(user, assignment_id: str, view_image) -> str:
 
 
 # === D 구역 === 과제 열기(배정 -> 판독 중), 임시 저장(draft), 처리 이력(processing_logs)
+# 판독 화면에 돌려주는 케이스 필드. 정답·AI 결과는 넣지 않는다 (03 7장, R-18)
+_REVIEW_CASE_FIELDS = ("view_path", "view_position", "width", "height")
+
+
+@db_function
+def open_assignment(user, assignment_id: str) -> dict:
+    """실습생이 과제를 연다. 배정이면 판독 중으로 바꾸고 케이스·임시 저장 내용을 돌려준다 (06 8.2)."""
+    # 채점 완료·피드백 완료면 상태만 돌려주고, 화면이 "이미 제출된 과제입니다." 를 보여 준다
+    check_role(user, ROLE_STUDENT)
+
+    def work(tx):
+        """배정과 케이스를 다시 읽고, 처음 여는 것이면 판독 중으로 바꾼다."""
+        ref = _ref(ASSIGNMENTS, assignment_id)
+        assignment = _get_in_tx(tx, ref)
+        if assignment is None:
+            raise InvalidState(MSG_NOT_FOUND)
+        case = _get_in_tx(tx, _ref(CASES, assignment["case_id"]))
+        if case is None:
+            raise InvalidState(MSG_NOT_FOUND)
+        status = assignment["status"]
+        if check_open(user, assignment):
+            _set_status(tx, user, ref, assignment, IN_REVIEW, {"updated_at": SERVER_TIME})
+            status = IN_REVIEW
+        return {
+            "assignment_id": assignment_id,
+            "status": status,
+            "case": {"id": case["id"], **{k: case.get(k) for k in _REVIEW_CASE_FIELDS}},
+            "draft": assignment.get("draft") or {},
+        }
+
+    return run_transaction(work)
+
+
+def _clean_draft(draft: dict, case: dict) -> dict:
+    """임시 저장할 값을 02 5장 필드만 남겨 검사하고 정리한다. 틀리면 ValueError."""
+    label = draft.get("label")
+    if label is not None and label not in LABELS:
+        raise ValueError(f"잘못된 판단 값: {label!r}")
+    zones = list(draft.get("zones") or [])
+    if any(z not in ZONES for z in zones):
+        raise ValueError(f"잘못된 구역 값: {zones!r}")
+    processing = []
+    for item in draft.get("processing") or []:
+        check_settings(item["algorithm"], item["params"])
+        processing.append({"algorithm": item["algorithm"], "params": dict(item["params"])})
+    roi = draft.get("roi") or {}
+    roi_source = {}
+    if roi:
+        check_roi(roi, case["width"], case["height"])  # 05 9.1 문구로 거절
+        roi = {k: int(roi[k]) for k in ("x", "y", "w", "h")}  # numpy 정수는 Firestore에 저장되지 않는다
+        source = draft.get("roi_source") or {}
+        if source:
+            check_settings(source["algorithm"], source["params"])
+            roi_source = {"algorithm": source["algorithm"], "params": dict(source["params"])}
+    return {
+        "label": label,
+        "zones": sort_zones(zones),
+        "memo": str(draft.get("memo") or ""),
+        "processing": processing,
+        "roi": roi,
+        "roi_source": roi_source,
+        "saved_at": SERVER_TIME,
+    }
+
+
+@db_function
+def save_draft(user, assignment_id: str, draft: dict) -> None:
+    """판단·구역·메모·사용한 처리·ROI·ROI 기준 처리를 임시 저장한다 (덮어씀, 05 10.1)."""
+    check_role(user, ROLE_STUDENT)
+
+    def work(tx):
+        """배정을 다시 읽어서 판독 중일 때만 draft 를 덮어쓴다."""
+        ref = _ref(ASSIGNMENTS, assignment_id)
+        assignment = _get_in_tx(tx, ref)
+        if assignment is None:
+            raise InvalidState(MSG_NOT_FOUND)
+        check_save_draft(user, assignment)
+        case = _get_in_tx(tx, _ref(CASES, assignment["case_id"]))
+        if case is None:
+            raise InvalidState(MSG_NOT_FOUND)
+        tx.update(ref, {"draft": _clean_draft(draft, case), "updated_at": SERVER_TIME})
+
+    run_transaction(work)
+
+
+@db_function
+def list_processing_logs(user, assignment_id: str) -> list[dict]:
+    """이 실습생이 이 케이스에서 저장한 처리 이력을 최신순으로 돌려준다 (03 7장: 본인이 저장한 것)."""
+    check_role(user, ROLE_STUDENT)
+    assignment = _get(ASSIGNMENTS, assignment_id)
+    if assignment is None:
+        raise InvalidState(MSG_NOT_FOUND)
+    check_owner(user, assignment)
+    logs = _query(PROCESSING_LOGS, "case_id", assignment["case_id"])
+    return _sort_newest([r for r in logs if r.get("created_by") == user["uid"]], "created_at")
