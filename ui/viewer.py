@@ -14,6 +14,7 @@ import plotly.graph_objects as go
 import streamlit as st
 
 from pacs import config
+from pacs.grading import zone_cells
 from pacs.roi import box_from_points
 
 View = tuple[float, float, float, float]  # (x0, x1, y0, y1), x0 < x1, y0 < y1
@@ -88,6 +89,30 @@ def _add_box(fig: go.Figure, box: dict, style: dict, label: str | None = None) -
         )
 
 
+def _add_zones(fig: go.Figure, width: int, height: int, checked_zones: Sequence[str], grid: bool) -> None:
+    """체크한 구역을 반투명으로 칠하고, 구역 경계선과 칸 이름을 그린다 (05 4장 경계, 06 5.5)."""
+    cells = {code: [v - 0.5 for v in cell] for code, cell in zone_cells(width, height).items()}
+    fill = config.OVERLAY_CHECKED_ZONE
+    for code in checked_zones:
+        x0, x1, y0, y1 = cells[code]
+        fig.add_shape(
+            type="rect", x0=x0, x1=x1, y0=y0, y1=y1,
+            fillcolor=fill["color"], opacity=fill["opacity"], line={"width": 0},
+        )
+    if not grid:
+        return
+    line = dict(config.OVERLAY_ZONE_GRID)  # color·width·dash
+    mx = cells["LU"][0]                     # x = W ÷ 2
+    fig.add_shape(type="line", x0=mx, x1=mx, y0=-0.5, y1=height - 0.5, line=line)
+    for y in (cells["RM"][2], cells["RL"][2]):  # y = H ÷ 3, 2 × H ÷ 3
+        fig.add_shape(type="line", x0=-0.5, x1=width - 0.5, y0=y, y1=y, line=line)
+    for code, (x0, _, y0, _) in cells.items():
+        fig.add_annotation(
+            x=x0, y=y0, text=code, showarrow=False, xanchor="left", yanchor="top",
+            font={"color": line["color"], "size": config.VIEWER_CORNER_FONT_SIZE},
+        )
+
+
 def _corner(fig: go.Figure, text: str, x: float, y: float, xanchor: str, yanchor: str) -> None:
     """영상 귀퉁이에 고정되는 밝은 회색 작은 글씨를 쓴다 (확대·이동해도 제자리, 영상 칸 기준)."""
     fig.add_annotation(
@@ -106,6 +131,8 @@ def build_figure(
     answer_boxes: Sequence[dict] | None = None,
     ai_boxes: Sequence[dict] | None = None,
     roi: dict | None = None,
+    checked_zones: Sequence[str] | None = None,
+    zone_grid: bool = False,
 ) -> go.Figure:
     """영상·보이는 범위·겹침 표시·귀퉁이 정보로 Plotly 그림을 만든다."""
     height, width = image.shape[:2]
@@ -118,6 +145,7 @@ def build_figure(
         xaxis={"range": [x0, x1], "visible": False, "constrain": "domain"},
         yaxis={"range": [y1, y0], "visible": False, "scaleanchor": "x", "constrain": "domain"},
     )
+    _add_zones(fig, width, height, checked_zones or [], zone_grid)
     for box in answer_boxes or []:
         _add_box(fig, box, config.OVERLAY_ANSWER)
     for box in ai_boxes or []:
@@ -131,12 +159,16 @@ def build_figure(
     return fig
 
 
-def _legend(answer_boxes, ai_boxes, roi, can_draw_roi: bool) -> str:
+def _legend(answer_boxes, ai_boxes, roi, can_draw_roi: bool, checked_zones=None, zone_grid: bool = False) -> str:
     """영상 아래 범례 한 줄 (색과 선 모양을 함께 적는다)."""
     def item(style: dict, text: str) -> str:
         return f'<span style="color:{style["color"]}">{text}</span>'
 
     items = []
+    if checked_zones is not None:
+        items.append(item(config.OVERLAY_CHECKED_ZONE, "▦ 내가 체크한 구역"))
+    if zone_grid:
+        items.append(item(config.OVERLAY_ZONE_GRID, "┈ 구역 경계선"))
     if answer_boxes is not None:
         items.append(item(config.OVERLAY_ANSWER, "━ 정답 박스"))
     if ai_boxes is not None:
@@ -162,6 +194,8 @@ def render_viewer(
     answer_boxes: Sequence[dict] | None = None,
     ai_boxes: Sequence[dict] | None = None,
     roi: dict | None = None,
+    checked_zones: Sequence[str] | None = None,
+    zone_grid: bool = False,
 ) -> None:
     """도구 막대와 영상을 그린다.
 
@@ -169,6 +203,7 @@ def render_viewer(
     on_draw: 박스를 그리면 원본 픽셀 정수 {x, y, w, h}로 불린다 (범위 검사는 부르는 쪽 몫). 부른 뒤 화면을 다시 그린다.
     on_reset: [화면 초기화]를 누르면 불린다 (처리 해제는 부르는 쪽 몫).
     answer_boxes·ai_boxes: None이면 그 표시를 쓰지 않는 화면, 목록이면 그린다 (AI 박스는 conf 필요).
+    checked_zones·zone_grid: S-04에서 내가 체크한 구역 코드 목록과 구역 경계선 표시 여부.
     """
     height, width = image.shape[:2]
     view_key, shape_key, draw_key = f"{key}_view", f"{key}_shape", f"{key}_draws"
@@ -198,7 +233,7 @@ def render_viewer(
 
     fig = build_figure(
         image, view, case_id=case_id, projection=projection, process_label=process_label,
-        answer_boxes=answer_boxes, ai_boxes=ai_boxes, roi=roi,
+        answer_boxes=answer_boxes, ai_boxes=ai_boxes, roi=roi, checked_zones=checked_zones, zone_grid=zone_grid,
     )
     # 스타일 요소는 모드와 상관없이 항상 두어서 모드를 바꿔도 영상 위치가 밀리지 않게 한다
     pan_css = (
@@ -214,7 +249,7 @@ def render_viewer(
         fig, key=chart_key, on_select="rerun", selection_mode="box", width="stretch",
         config={"displayModeBar": False},  # Plotly 도구 막대를 통째로 숨긴다 (귀퉁이 글자를 가리지 않게)
     )
-    legend = _legend(answer_boxes, ai_boxes, roi, draw == "ROI")
+    legend = _legend(answer_boxes, ai_boxes, roi, draw == "ROI", checked_zones, zone_grid)
     if legend:
         st.markdown(legend, unsafe_allow_html=True)
 

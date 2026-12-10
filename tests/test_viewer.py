@@ -117,8 +117,31 @@ def test_figure_overlay_styles_and_edges():
     assert "AI 0.72" in [a.text for a in fig.layout.annotations]
 
 
+def test_figure_checked_zones_fill_cells():
+    """내가 체크한 구역은 칸 전체를 파랑 0.35로 칠한다 (05 4장 경계, 06 5.5)."""
+    rm, ll = _fig(checked_zones=["RM", "LL"]).layout.shapes
+    assert (rm.x0, rm.x1, rm.y0, rm.y1) == (-0.5, 511.5, 1024 / 3 - 0.5, 2048 / 3 - 0.5)
+    assert (ll.x0, ll.x1, ll.y0, ll.y1) == (511.5, 1023.5, 2048 / 3 - 0.5, 1023.5)
+    assert (rm.fillcolor, rm.opacity, rm.line.width) == ("#3B82F6", 0.35, 0)
+
+
+def test_figure_zone_grid_lines_and_names():
+    """구역 경계선은 x = W/2, y = H/3, 2H/3 회색 점선이고 칸 이름 6개를 쓴다."""
+    fig = _fig(zone_grid=True)
+    v, h1, h2 = fig.layout.shapes
+    assert (v.x0, v.x1, v.y0, v.y1) == (511.5, 511.5, -0.5, 1023.5)
+    assert (h1.y0, h2.y0) == (1024 / 3 - 0.5, 2048 / 3 - 0.5)
+    assert (h1.x0, h1.x1) == (-0.5, 1023.5)
+    assert (v.line.color, v.line.width, v.line.dash) == ("#9CA3AF", 1, "dot")
+    names = [a.text for a in fig.layout.annotations]
+    assert all(code in names for code in config.ZONES)
+
+
 def test_legend_shows_only_used_overlays():
     """범례는 그 화면에서 쓰는 표시만 적는다."""
     assert viewer._legend(None, None, None, False) == ""
     assert "정답" in viewer._legend([], [], None, False) and "AI" in viewer._legend([], [], None, False)
     assert "ROI" in viewer._legend(None, None, None, True)
+    s04 = viewer._legend([], [], None, False, ["RM"], True)
+    assert "내가 체크한 구역" in s04 and "구역 경계선" in s04
+    assert "구역" not in viewer._legend([], [], None, False)
