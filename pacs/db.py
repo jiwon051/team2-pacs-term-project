@@ -638,11 +638,12 @@ def save_draft(user, assignment_id: str, draft: dict) -> None:
 
 @db_function
 def list_processing_logs(user, assignment_id: str) -> list[dict]:
-    """이 실습생이 이 케이스에서 저장한 처리 이력을 최신순으로 돌려준다 (03 7장: 본인이 저장한 것)."""
-    check_role(user, ROLE_STUDENT)
+    """배정의 실습생이 그 케이스에서 저장한 처리 이력을 최신순으로 돌려준다 (03 7장: 실습생은 본인 것, 지도자는 전체)."""
+    check_role(user, ROLE_STUDENT, ROLE_INSTRUCTOR)
     assignment = _get(ASSIGNMENTS, assignment_id)
     if assignment is None:
         raise InvalidState(MSG_NOT_FOUND)
-    check_owner(user, assignment)
+    if user["role"] == ROLE_STUDENT:
+        check_owner(user, assignment)
     logs = _query(PROCESSING_LOGS, "case_id", assignment["case_id"])
-    return _sort_newest([r for r in logs if r.get("created_by") == user["uid"]], "created_at")
+    return _sort_newest([r for r in logs if r.get("created_by") == assignment["student_uid"]], "created_at")

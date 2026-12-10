@@ -691,6 +691,8 @@ def test_list_processing_logs_only_mine_newest_first(fake):
     put(fake, db.PROCESSING_LOGS, "p3", {"case_id": "CXR-007", "created_by": "sA", "created_at": at(3)})
     put(fake, db.PROCESSING_LOGS, "p4", {"case_id": "CXR-008", "created_by": "sA", "created_at": at(4)})
     assert [r["id"] for r in db.list_processing_logs(STU_A, "CXR-007_sA")] == ["p3", "p1"]
+    # 지도자는 그 배정의 실습생 이력을 본다 (S-04 10.3)
+    assert [r["id"] for r in db.list_processing_logs(TEACHER, "CXR-007_sA")] == ["p3", "p1"]
 
 
 def test_list_processing_logs_rejects_other_student(fake):
