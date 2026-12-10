@@ -5,11 +5,16 @@
 
 from __future__ import annotations
 
+import logging
 import math
 from decimal import ROUND_HALF_UP, Decimal
 from typing import Sequence
 
 import numpy as np
+
+from pacs.processing import _is_integer
+
+logger = logging.getLogger("pacs.roi")
 
 # 화면 메시지 (계산·처리 규칙 9.1)
 MSG_ROI_OUT_OF_RANGE = "ROI가 영상 범위를 벗어났습니다."
@@ -44,17 +49,13 @@ def box_from_points(xs: Sequence[float], ys: Sequence[float]) -> dict:
 # ---------------------------------------------------------------------------
 # 검사 (계산·처리 규칙 9.1). 범위를 먼저, 크기를 나중에 본다
 # ---------------------------------------------------------------------------
-def _is_integer(value) -> bool:
-    """bool을 뺀 정수(numpy 정수 포함)인지 확인한다."""
-    return isinstance(value, (int, np.integer)) and not isinstance(value, (bool, np.bool_))
-
-
 def check_roi(roi: dict, width: int, height: int) -> None:
     """ROI가 영상 안에 있고 크기가 1픽셀 이상인지 검사하고, 틀리면 화면 메시지로 ValueError를 던진다."""
-    # 저장 데이터가 깨졌을 때만 걸린다. 이 문장은 화면에 보이지 않고 로그에만 남긴다 (01 규칙서 11장)
+    # 깨진 ROI는 다시 그리면 되므로 화면에는 기존 문구를 보이고, 자세한 내용은 로그에 남긴다 (01 규칙서 11.2)
     if not isinstance(roi, dict) or not all(_is_integer(roi.get(k)) for k in ("x", "y", "w", "h")):
-        raise ValueError("ROI는 정수 x, y, w, h를 모두 가져야 합니다.")
-    x, y, w, h = roi["x"], roi["y"], roi["w"], roi["h"]
+        logger.error("roi.check_roi 잘못된 ROI: %r", roi)
+        raise ValueError(MSG_ROI_TOO_SMALL)
+    x, y, w, h = (int(roi[k]) for k in ("x", "y", "w", "h"))  # numpy 작은 정수의 합 넘침을 막는다
     if x < 0 or y < 0 or x + w > width or y + h > height:
         raise ValueError(MSG_ROI_OUT_OF_RANGE)
     if w < 1 or h < 1:
@@ -65,7 +66,8 @@ def _roi_pixels(image: np.ndarray, roi: dict) -> np.ndarray:
     """ROI를 검사한 뒤 영상에서 ROI 안 픽셀을 잘라 돌려준다."""
     height, width = image.shape[:2]
     check_roi(roi, width, height)
-    return image[roi["y"] : roi["y"] + roi["h"], roi["x"] : roi["x"] + roi["w"]]
+    x, y, w, h = (int(roi[k]) for k in ("x", "y", "w", "h"))
+    return image[y : y + h, x : x + w]
 
 
 # ---------------------------------------------------------------------------
@@ -80,6 +82,6 @@ def roi_stats(image: np.ndarray, roi: dict) -> dict:
 def roi_histogram(image: np.ndarray, roi: dict) -> np.ndarray:
     """ROI 안 픽셀 값을 0~255 256칸으로 센다 (화면 표시용, 저장하지 않음)."""
     if image.dtype != np.uint8:
-        raise ValueError("영상은 uint8이어야 합니다.")
+        raise TypeError(f"roi_histogram 은 uint8 영상만 받습니다: {image.dtype}")  # 코드 오류라 화면 문구 없음
     pixels = _roi_pixels(image, roi)
     return np.bincount(pixels.ravel(), minlength=256)
