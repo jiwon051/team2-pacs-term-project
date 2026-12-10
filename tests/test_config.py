@@ -48,6 +48,7 @@ def test_overlay_styles_match_screen_spec():
     assert config.OVERLAY_AI["dash"] != config.OVERLAY_ZONE_GRID["dash"]
     assert "solid" not in (config.OVERLAY_AI["dash"], config.OVERLAY_ZONE_GRID["dash"])
     assert config.VIEWER_ZOOM_OUT == 2  # [축소]는 범위를 2배로 (5.2)
+    assert config.VIEWER_HEIGHT == 700  # 뷰어 영상 칸 높이(px)
 
 
 def test_threshold_candidates_match_rule():
