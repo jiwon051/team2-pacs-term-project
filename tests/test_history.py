@@ -7,7 +7,7 @@ import pytest
 from streamlit.testing.v1 import AppTest
 
 import pacs.db as db
-from pacs.config import FEEDBACK_DONE, GRADED, LABEL_NORMAL, LABEL_PNEUMONIA, ROLE_INSTRUCTOR, ROLE_STUDENT
+from pacs.config import CANCELLED, FEEDBACK_DONE, GRADED, LABEL_NORMAL, LABEL_PNEUMONIA, ROLE_INSTRUCTOR, ROLE_STUDENT
 from pacs.status import MSG_PERMISSION, PermissionDenied
 
 STU_A = {"uid": "sA", "name": "실습생A", "role": ROLE_STUDENT}
@@ -103,6 +103,16 @@ def test_list_my_attempts_returns_only_mine_with_status(fake):
         "label": LABEL_PNEUMONIA, "score": {"perfect": True}, "submitted_at": at(5), "is_mock": True,
         "status": FEEDBACK_DONE,
     }]
+
+
+def test_list_my_attempts_skips_missing_or_cancelled_assignment(fake):
+    """배정 문서가 없거나 취소된 배정의 리포트는 빼고, 결과 표(S-11)와 같은 기준으로 센다."""
+    put(fake, db.ASSIGNMENTS, "CXR-001_sA", {"case_id": "CXR-001", "student_uid": "sA", "status": GRADED})
+    put(fake, db.ASSIGNMENTS, "CXR-002_sA", {"case_id": "CXR-002", "student_uid": "sA", "status": CANCELLED})
+    for doc_id, case_id in (("x1", "CXR-001"), ("x2", "CXR-002"), ("x3", "CXR-009")):  # CXR-009 는 배정 문서 없음
+        put(fake, db.ATTEMPTS, doc_id, {"assignment_id": f"{case_id}_sA", "case_id": case_id, "student_uid": "sA",
+                                        "attempt_no": 1, "score": {}, "submitted_at": at(1)})
+    assert [r["id"] for r in db.list_my_attempts(STU_A)] == ["x1"]
 
 
 def test_list_my_attempts_empty(fake):

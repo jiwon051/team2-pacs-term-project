@@ -386,8 +386,12 @@ def list_my_attempts(user) -> list[dict]:
     statuses = {a["id"]: a.get("status") for a in _query(ASSIGNMENTS, "student_uid", uid)}
     rows = []
     for t in _query(ATTEMPTS, "student_uid", uid):
+        status = statuses.get(t.get("assignment_id"))
+        # 배정이 없거나 취소된 리포트는 빼서 결과 표(S-11)와 같은 기준으로 센다 (03 13장, 05 6.1)
+        if status is None or status == CANCELLED:
+            continue
         row = {k: t.get(k) for k in _HISTORY_FIELDS}
-        row["status"] = statuses.get(t.get("assignment_id"))
+        row["status"] = status
         rows.append(row)
     return rows
 
