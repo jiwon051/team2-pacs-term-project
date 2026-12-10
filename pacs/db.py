@@ -380,7 +380,7 @@ _HISTORY_FIELDS = ("id", "assignment_id", "case_id", "attempt_no", "label", "sco
 
 @db_function
 def list_my_attempts(user) -> list[dict]:
-    """실습생 본인이 제출한 판독 리포트를 배정 상태와 함께 돌려준다 (R-16, S-05). 다른 학생 것은 읽지 않는다."""
+    """실습생 본인이 제출한 판독 리포트를 배정 상태와 함께 제출 시각 최신순으로 돌려준다 (R-16, S-05). 다른 학생 것은 읽지 않는다."""
     check_role(user, ROLE_STUDENT)
     uid = user["uid"]
     statuses = {a["id"]: a.get("status") for a in _query(ASSIGNMENTS, "student_uid", uid)}
@@ -393,7 +393,7 @@ def list_my_attempts(user) -> list[dict]:
         row = {k: t.get(k) for k in _HISTORY_FIELDS}
         row["status"] = status
         rows.append(row)
-    return rows
+    return _sort_newest(rows, "submitted_at")  # 화면 명세서 7.5: 제출 시각 최신순
 
 
 # === B 구역 === 케이스 목록·배정·배정 취소·재배정, 제출 트랜잭션(submit_attempt)·정답 잠금, 판독 리포트 조회

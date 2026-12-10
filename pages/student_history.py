@@ -45,13 +45,6 @@ def filter_rows(rows: list[dict], choice: str) -> list[dict]:
     return list(rows)
 
 
-def sort_newest(rows: list[dict]) -> list[dict]:
-    """제출 시각 최신순으로 놓는다. 시각이 없는 줄은 맨 뒤로 보낸다."""
-    with_time = sorted((r for r in rows if r.get("submitted_at") is not None),
-                       key=lambda r: r["submitted_at"], reverse=True)
-    return with_time + [r for r in rows if r.get("submitted_at") is None]
-
-
 def mark(value) -> str:
     """참·거짓을 ○/× 로 쓴다."""
     return MARK_OK if value else MARK_NG
@@ -108,7 +101,7 @@ def main() -> None:
         return
     choice = st.radio("거르기", [FILTER_ALL, FILTER_WRONG], horizontal=True, label_visibility="collapsed",
                       key="history_filter")
-    shown = sort_newest(filter_rows(rows, choice))
+    shown = filter_rows(rows, choice)  # db.list_my_attempts 가 이미 최신순으로 준다
     event = st.dataframe(
         history_table(shown).style.map(status_cell_style, subset=["상태"]),
         hide_index=True,

@@ -115,6 +115,15 @@ def test_list_my_attempts_skips_missing_or_cancelled_assignment(fake):
     assert [r["id"] for r in db.list_my_attempts(STU_A)] == ["x1"]
 
 
+def test_list_my_attempts_sorted_newest_first(fake):
+    """제출 시각 최신순으로 돌려주고, 시각이 없는 리포트는 맨 뒤에 둔다 (화면 명세서 7.5)."""
+    for case_id, minutes in (("CXR-001", 10), ("CXR-002", 30), ("CXR-003", None), ("CXR-004", 20)):
+        put(fake, db.ASSIGNMENTS, f"{case_id}_sA", {"case_id": case_id, "student_uid": "sA", "status": GRADED})
+        put(fake, db.ATTEMPTS, case_id, {"assignment_id": f"{case_id}_sA", "case_id": case_id, "student_uid": "sA",
+                                         "attempt_no": 1, "submitted_at": at(minutes) if minutes else None})
+    assert [r["case_id"] for r in db.list_my_attempts(STU_A)] == ["CXR-002", "CXR-004", "CXR-001", "CXR-003"]
+
+
 def test_list_my_attempts_empty(fake):
     """제출한 리포트가 없으면 빈 목록."""
     assert db.list_my_attempts(STU_A) == []
@@ -148,10 +157,11 @@ def row(case_id, minutes, label_ok=True, hit=(), miss=(), over=(), perfect=None,
     }
 
 
+# db.list_my_attempts 처럼 제출 시각 최신순으로 둔다
 ROWS = [
-    row("CXR-001", 10, hit=["RM"]),                                   # 완전 정답
     row("CXR-002", 30, label_ok=False, miss=["LL"], label=LABEL_NORMAL),  # 판단 틀림
     row("CXR-003", 20, hit=["RU"], over=["LU"], status=FEEDBACK_DONE, is_mock=True),  # 판단 맞음, 과잉 1
+    row("CXR-001", 10, hit=["RM"]),                                   # 완전 정답
 ]
 
 
@@ -164,7 +174,7 @@ def _open(monkeypatch, user, load):
 
 
 def test_page_shows_rates_and_table(monkeypatch):
-    """위에 정답률(첫 제출만), 아래에 화면 명세서 7.5 열의 표가 제출 시각 최신순으로 나온다."""
+    """위에 정답률(첫 제출만), 아래에 화면 명세서 7.5 열의 표가 받은 순서(최신순) 그대로 나온다."""
     app = _open(monkeypatch, STU_A, lambda user: ROWS)
     assert not app.exception
     assert [t.value for t in app.title] == ["내 판독 기록"]
