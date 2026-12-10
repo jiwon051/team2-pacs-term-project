@@ -7,7 +7,7 @@ from datetime import date, datetime, timezone
 import pytest
 
 import pacs.db as db
-from pacs.config import ASSIGNED, CANCELLED, CASE_PENDING_ANSWER, CASE_READY, GRADED, IN_REVIEW
+from pacs.config import ANSWER_FILTER_NONE, ASSIGNED, CANCELLED, CASE_PENDING_ANSWER, CASE_READY, GRADED, IN_REVIEW
 from pacs.status import InvalidState, PermissionDenied, check_cancel
 
 TEACHER = {"uid": "t1", "name": "지도자", "role": "instructor"}
@@ -435,7 +435,7 @@ def test_list_cases_filters(fake):
     assert ids(keyword="cxr-00") == ["CXR-002", "CXR-001"]  # 글자 포함, 대소문자 무시
     assert ids(date_from=date(2026, 12, 2), date_to=date(2026, 12, 4)) == ["CXR-002"]
     assert ids(label="normal") == ["CXR-002"]
-    assert ids(label=db.ANSWER_NONE) == ["CXR-013"]
+    assert ids(label=ANSWER_FILTER_NONE) == ["CXR-013"]
     assert ids(status=CASE_PENDING_ANSWER) == ["CXR-013"]
     assert ids(student_uid="sA") == ["CXR-002"]  # 취소된 배정은 담당 학생에서 빠짐
 

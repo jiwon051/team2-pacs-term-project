@@ -24,6 +24,7 @@ from firebase_admin import credentials, firestore
 from google.cloud.firestore_v1.base_query import FieldFilter
 
 from pacs.config import (
+    ANSWER_FILTER_NONE,
     ASSIGNED,
     CANCELLED,
     FEEDBACK_DONE,
@@ -253,10 +254,6 @@ def list_my_worklist(user) -> dict[str, list[dict]]:
 
 # === B 구역 === 케이스 목록·배정·배정 취소·재배정, 제출 트랜잭션(submit_attempt)·정답 잠금, 판독 리포트 조회
 
-# 정답 판단 검색에서 "정답 없음"을 고를 때 쓰는 값
-ANSWER_NONE = "none"
-
-
 def _active(assignment: dict) -> bool:
     """취소되지 않은 배정이면 True."""
     return assignment.get("status") != CANCELLED
@@ -291,9 +288,9 @@ def _match_case(row: dict, keyword: str, date_from, date_to, label, status, stud
         return False
     if date_to and (day is None or day > date_to):
         return False
-    if label == ANSWER_NONE and row["label"] is not None:
+    if label == ANSWER_FILTER_NONE and row["label"] is not None:
         return False
-    if label and label != ANSWER_NONE and row["label"] != label:
+    if label and label != ANSWER_FILTER_NONE and row["label"] != label:
         return False
     if status and row["status"] != status:
         return False
