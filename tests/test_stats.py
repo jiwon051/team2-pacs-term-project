@@ -89,6 +89,7 @@ def test_only_first_attempt_of_active_assignment_counts():
 
 
 def test_count_mock():
+    """모의 판독 리포트(is_mock = 참)만 센다."""
     attempts = [attempt("CXR-001", is_mock=True), attempt("CXR-002"), attempt("CXR-003", is_mock=True)]
     assert stats.count_mock(attempts) == 2
 
