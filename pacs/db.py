@@ -23,7 +23,9 @@ import firebase_admin
 from firebase_admin import credentials, firestore
 from google.cloud.firestore_v1.base_query import FieldFilter
 
+from pacs.ai_model import apply_threshold
 from pacs.config import (
+    AI_DONE,
     ASSIGNED,
     CANCELLED,
     CASE_PENDING_ANSWER,
@@ -231,6 +233,50 @@ def get_ai_result(user, case_id: str, assignment_id: Optional[str] = None) -> Op
     if result is not None and user["role"] == ROLE_STUDENT:
         result.pop("history", None)
     return result
+
+
+@db_function
+def list_ai_results_for_experiment(user) -> list[dict]:
+    """임계값 실험용으로 ai_results 마다 케이스의 source_id·width·height 를 붙여 케이스 ID순으로 돌려준다."""
+    check_role(user, ROLE_INSTRUCTOR)
+    cases = {c["id"]: c for c in _all(CASES)}
+    rows = []
+    for r in _all(AI_RESULTS):
+        case = cases.get(r["id"])
+        if case is None:
+            continue
+        rows.append({
+            "case_id": r["id"],
+            "source_id": case.get("source_id"),
+            "width": case.get("width"),
+            "height": case.get("height"),
+            "status": r.get("status"),
+            "boxes": r.get("boxes", []),
+        })
+    return sorted(rows, key=lambda row: row["case_id"])
+
+
+@db_function
+def recalc_ai_threshold(user, threshold: float) -> int:
+    """저장된 박스로 성공한 ai_results 의 zones·ai_label·threshold 를 다시 계산하고 고친 수를 돌려준다 (05 12장)."""
+    check_role(user, ROLE_INSTRUCTOR)
+    cases = {c["id"]: c for c in _all(CASES)}
+    case_ids = [r["id"] for r in _all(AI_RESULTS) if r["id"] in cases]
+
+    def work(tx):
+        """결과를 다시 읽어 성공한 것만 고친다. 추론은 다시 하지 않는다."""
+        refs = {cid: _ref(AI_RESULTS, cid) for cid in case_ids}
+        current = {cid: _get_in_tx(tx, ref) for cid, ref in refs.items()}
+        count = 0
+        for cid, doc in current.items():
+            if doc is None or doc.get("status") != AI_DONE:
+                continue
+            case = cases[cid]
+            tx.update(refs[cid], apply_threshold(doc.get("boxes", []), case["width"], case["height"], threshold))
+            count += 1
+        return count
+
+    return run_transaction(work)
 
 
 

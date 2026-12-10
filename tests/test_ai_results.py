@@ -154,3 +154,59 @@ def test_student_rejected_for_other_assignment_or_case(fake):
         db.get_ai_result(STU_A, "CXR-008", "CXR-007_sA")  # 배정과 다른 케이스
     with pytest.raises(PermissionDenied):
         db.get_ai_result(STU_A, "CXR-007")  # 배정 ID 없음
+
+
+# ---------------------------------------------------------------------------
+# 임계값 실험용 조회·다시 계산 (05 12장)
+# ---------------------------------------------------------------------------
+RM_BOX = {"x": 180, "y": 420, "w": 200, "h": 260}  # 05 17장: RM 칸 안
+
+
+def seed_experiment(fake):
+    """성공 결과 1개(확신도 0.45·0.25·0.10), 실패 결과 1개, 케이스 없는 결과 1개를 넣는다."""
+    for cid, src in (("CXR-001", "P1"), ("CXR-002", "P2")):
+        put(fake, db.CASES, cid, {"status": CASE_READY, "source_id": src, "width": 1024, "height": 1024})
+    boxes = [dict(RM_BOX, conf=c) for c in (0.45, 0.25, 0.10)]
+    put(fake, db.AI_RESULTS, "CXR-001", {"status": AI_DONE, "boxes": boxes, "threshold": 0.1,
+                                         "zones": ["RM"], "ai_label": "pneumonia", "history": [{"old": 1}]})
+    put(fake, db.AI_RESULTS, "CXR-002", {"status": AI_FAILED, "boxes": [], "threshold": 0.1,
+                                         "zones": [], "ai_label": "normal"})
+    put(fake, db.AI_RESULTS, "CXR-099", {"status": AI_DONE, "boxes": [], "threshold": 0.1})
+    return boxes
+
+
+def test_list_for_experiment_joins_case_info(fake):
+    boxes = seed_experiment(fake)
+    rows = db.list_ai_results_for_experiment(TEACHER)
+    assert rows == [
+        {"case_id": "CXR-001", "source_id": "P1", "width": 1024, "height": 1024, "status": AI_DONE, "boxes": boxes},
+        {"case_id": "CXR-002", "source_id": "P2", "width": 1024, "height": 1024, "status": AI_FAILED, "boxes": []},
+    ]
+
+
+def test_recalc_updates_done_results_only(fake):
+    """임계값 0.5로 다시 계산하면 박스 0개 → normal. 박스·history 는 그대로, 실패 결과는 건너뛴다."""
+    boxes = seed_experiment(fake)
+    assert db.recalc_ai_threshold(TEACHER, 0.5) == 1
+    doc = stored(fake, "CXR-001")
+    assert (doc["threshold"], doc["zones"], doc["ai_label"]) == (0.5, [], "normal")
+    assert doc["boxes"] == boxes and doc["history"] == [{"old": 1}]
+    assert stored(fake, "CXR-002")["threshold"] == 0.1
+    assert db.STATUS_HISTORY not in fake.store
+
+
+def test_recalc_threshold_02_example(fake):
+    """05 17장: 확신도 [0.45, 0.25, 0.10], 임계값 0.2 → 박스 2개, pneumonia."""
+    seed_experiment(fake)
+    db.recalc_ai_threshold(TEACHER, 0.2)
+    doc = stored(fake, "CXR-001")
+    assert (doc["threshold"], doc["zones"], doc["ai_label"]) == (0.2, ["RM"], "pneumonia")
+
+
+def test_student_cannot_use_experiment_functions(fake):
+    seed_experiment(fake)
+    with pytest.raises(PermissionDenied):
+        db.list_ai_results_for_experiment(STU_A)
+    with pytest.raises(PermissionDenied):
+        db.recalc_ai_threshold(STU_A, 0.5)
+    assert stored(fake, "CXR-001")["threshold"] == 0.1
