@@ -441,6 +441,15 @@ def test_list_cases_filters(fake):
     assert ids(student_uid="sA") == ["CXR-002"]  # 취소된 배정은 담당 학생에서 빠짐
 
 
+def test_filter_cases_same_as_list_cases(fake):
+    """전체를 한 번 읽고 화면에서 걸러도 결과가 같다."""
+    seed_case(fake, "CXR-001", registered_at=at(1), label="pneumonia")
+    seed_case(fake, "CXR-013", status=CASE_PENDING_ANSWER, registered_at=at(5))
+    rows = db.list_cases(TEACHER)
+    for kw in ({"keyword": "013"}, {"label": "pneumonia"}, {"status": CASE_PENDING_ANSWER}, {}):
+        assert db.filter_cases(rows, **kw) == db.list_cases(TEACHER, **kw)
+
+
 def test_list_cases_date_uses_kst(fake):
     """등록일은 한국 날짜로 본다. UTC 12/1 16시는 한국으로 12/2다."""
     seed_case(fake, "CXR-001", registered_at=at(1, 16))

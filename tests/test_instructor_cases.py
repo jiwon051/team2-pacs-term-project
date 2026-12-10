@@ -106,25 +106,56 @@ def test_empty_result(data):
 def test_filter_answer_none(data):
     app = open_page()
     app.selectbox(key="f_label").select(ANSWER_FILTER_NONE).run()
-    assert data.list_calls[-1]["label"] == ANSWER_FILTER_NONE
+    assert list(app.dataframe[0].value["케이스 ID"]) == ["CXR-031"]
 
 
 def test_only_pending_button(data):
     app = open_page()
     app.button(key="only_pending").click().run()
     assert app.selectbox(key="f_status").value == CASE_PENDING_ANSWER
-    assert data.list_calls[-1]["status"] == CASE_PENDING_ANSWER
+    assert list(app.dataframe[0].value["케이스 ID"]) == ["CXR-031"]
 
 
-def test_assign_messages_per_case(data):
-    """여러 케이스를 고르면 케이스마다 한 줄씩 알린다. 정답 대기 케이스는 거절 문구가 나온다."""
+def test_list_cases_read_once(data):
+    """검색해도 목록은 한 번만 읽는다."""
+    app = open_page()
+    data.list_calls.clear()
+    app.text_input(key="f_keyword").input("007").run()
+    assert data.list_calls == [{}]
+    assert list(app.dataframe[0].value["케이스 ID"]) == ["CXR-007"]
+
+
+def test_assign_skips_pending_case(data):
+    """정답 대기 케이스는 배정에서 빠지고 안내가 나온다."""
     app = select_cases(open_page(), 0, 1)
+    assert "정답 대기 케이스는 배정할 수 없습니다: CXR-031" in [c.value for c in app.caption]
     app.multiselect(key="assign_students").select("sA").select("sB").run()
     app.button(key="assign").click().run()
-    assert data.assign_calls == [("CXR-031", ["sA", "sB"]), ("CXR-007", ["sA", "sB"])]
-    assert [e.value for e in app.error] == ["CXR-031: 현재 상태(정답 대기)에서는 할 수 없는 작업입니다."]
+    assert data.assign_calls == [("CXR-007", ["sA", "sB"])]
+    assert not app.error
     assert [s.value for s in app.success] == [
         "CXR-007: 1명에게 배정했습니다. 이미 이 케이스를 배정받은 학생: 실습생A"]
+    assert not app.button(key="assign").disabled
+
+
+def test_only_pending_picked_has_no_assign(data):
+    app = select_cases(open_page(), 0)
+    assert not app.multiselect
+    assert "정답 대기 케이스는 배정할 수 없습니다: CXR-031" in [c.value for c in app.caption]
+
+
+def test_assign_button_disabled_while_running(data, monkeypatch):
+    """배정을 처리하는 동안 [배정]은 꺼진 채로 그려진다. 처리 중 멈추게 해서 확인한다."""
+    def stop(user, case_id, uids):
+        raise RuntimeError("stop")
+
+    app = select_cases(open_page(), 1)
+    monkeypatch.setattr(db, "assign_case", stop)
+    app.multiselect(key="assign_students").select("sB").run()
+    app.button(key="assign").click().run()
+    assert app.button(key="assign").disabled
+    app.run()
+    assert not app.button(key="assign").disabled
 
 
 def test_assign_all_already_assigned(data):

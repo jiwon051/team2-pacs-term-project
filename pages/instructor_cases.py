@@ -35,6 +35,7 @@ PENDING_NOTICE = "정답 대기 케이스 {n}건"
 MSG_EMPTY = "조건에 맞는 케이스가 없습니다."
 MSG_ASSIGNED = "{case_id}: {n}명에게 배정했습니다."
 MSG_SKIPPED = " 이미 이 케이스를 배정받은 학생: {names}"
+MSG_PENDING_EXCLUDED = "정답 대기 케이스는 배정할 수 없습니다: {ids}"
 MSG_CANCELLED = "배정을 취소했습니다."
 CONFIRM_CANCEL = ("{name}의 {case_id} 배정을 취소합니다. 취소한 배정은 실습생에게 보이지 않으며, "
     "나중에 다시 배정할 수 있습니다. 취소할까요?")
@@ -46,8 +47,9 @@ LABEL_OPTIONS = [None, LABEL_NORMAL, LABEL_PNEUMONIA, ANSWER_FILTER_NONE]
 LABEL_OPTION_NAMES = {None: "전체", **LABEL_NAMES, ANSWER_FILTER_NONE: "정답 없음"}
 STATUS_OPTIONS = [None, CASE_PENDING_ANSWER, CASE_READY]
 
-# 다시 그린 뒤에 보여 줄 결과 문구 (세션 키)
+# 세션 키: 다시 그린 뒤 보여 줄 결과 문구, 처리 중인 배정
 _FLASH_KEY = "s06_flash"
+_ASSIGN_KEY = "s06_assigning"
 
 logger = logging.getLogger(__name__)
 
@@ -128,7 +130,7 @@ def confirm_cancel(user: dict, row: dict) -> None:
 
 
 def show_filters(students: list[dict]) -> dict:
-    """검색 칸을 그리고 list_cases 에 넘길 조건을 돌려준다."""
+    """검색 칸을 그리고 검색 조건을 돌려준다."""
     names = {s["uid"]: s["name"] for s in students}
     with st.container(horizontal=True, vertical_alignment="bottom"):
         keyword = st.text_input("케이스 ID", key="f_keyword")
@@ -188,6 +190,26 @@ def show_pending_notice(count: int) -> None:
                 on_click=lambda: st.session_state.update(f_status=CASE_PENDING_ANSWER))
 
 
+def show_assign(user: dict, students: list[dict], picked: list[dict]) -> None:
+    """고른 케이스의 배정 칸. 정답 대기는 빼고, 처리 중에는 [배정]을 끈다."""
+    pending = [c["id"] for c in picked if c["status"] == CASE_PENDING_ANSWER]
+    if pending:
+        st.caption(MSG_PENDING_EXCLUDED.format(ids=", ".join(pending)))
+    case_ids = [c["id"] for c in picked if c["status"] != CASE_PENDING_ANSWER]
+    if not case_ids:
+        return
+    job = st.session_state.get(_ASSIGN_KEY)
+    names = {s["uid"]: s["name"] for s in students}
+    with st.container(horizontal=True, vertical_alignment="bottom"):
+        uids = st.multiselect("실습생", list(names), format_func=names.get, key="assign_students")
+        st.button("배정", key="assign", disabled=not uids or job is not None,
+                  on_click=lambda: st.session_state.update({_ASSIGN_KEY: (case_ids, uids)}))
+    if job is not None:
+        del st.session_state[_ASSIGN_KEY]
+        run_assign(user, *job)
+        st.rerun()
+
+
 def main() -> None:
     """케이스 목록 화면을 그린다."""
     user = require_login(ROLE_INSTRUCTOR)
@@ -197,8 +219,7 @@ def main() -> None:
         students = db.list_students(user)
         all_rows = db.list_cases(user)
         show_pending_notice(sum(r["status"] == CASE_PENDING_ANSWER for r in all_rows))
-        filters = show_filters(students)
-        rows = db.list_cases(user, **filters) if any(filters.values()) else all_rows
+        rows = db.filter_cases(all_rows, **show_filters(students))
         if not rows:
             st.info(MSG_EMPTY)
             return
@@ -211,18 +232,12 @@ def main() -> None:
             alt="검색 조건에 맞는 케이스 목록",
         )
         picked = [rows[i] for i in event.selection.rows if i < len(rows)]
-        if picked:
-            names = {s["uid"]: s["name"] for s in students}
-            with st.container(horizontal=True, vertical_alignment="bottom"):
-                uids = st.multiselect("실습생", list(names), format_func=names.get, key="assign_students")
-                if st.button("배정", key="assign", disabled=not uids):
-                    run_assign(user, [c["id"] for c in picked], uids)
-                    st.rerun()
+        show_assign(user, students, picked)
         if len(picked) == 1:
             show_detail(user, picked[0])
     except (PermissionDenied, InvalidState) as e:
         st.error(e.message)
-    except Exception as e:  # Firestore 연결·인증 실패 등: 화면에는 안내 문구만, 내용은 서버 콘솔에 (01 11.1)
+    except Exception as e:  # 오류 내용은 로그에만
         logger.error("instructor_cases.main uid=%s %s(%s)", user.get("uid"), type(e).__name__, e)
         st.error(MSG_LOAD_FAILED)
 
