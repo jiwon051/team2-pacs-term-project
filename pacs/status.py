@@ -31,6 +31,8 @@ MSG_MISSING_LABEL = "판단(정상 / 폐렴 의심)을 골라 주세요."
 MSG_MISSING_BOX = "폐렴 의심이면 박스를 1개 이상 입력해 주세요."
 MSG_EMPTY_COMMENT = "코멘트를 입력하세요."
 MSG_NOT_FOUND = "항목을 찾을 수 없습니다."
+# Firestore 읽기 실패. 오류 내용 대신 이 문구만 보여 준다 (01 11.1)
+MSG_LOAD_FAILED = "데이터를 불러오지 못했습니다. 잠시 후 다시 시도해 주세요."
 
 
 class PermissionDenied(Exception):
