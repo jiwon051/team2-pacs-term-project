@@ -10,7 +10,7 @@ from urllib.parse import urlparse
 
 import streamlit as st
 
-from pacs import auth, db
+from pacs import ai_model, auth, db
 from pacs.config import ROLE_INSTRUCTOR, ROLE_NAMES, ROLE_STUDENT
 from pacs.status import MSG_NOT_LOGGED_IN
 from ui.common import take_login_notice
@@ -20,6 +20,7 @@ APP_DIR = Path(__file__).resolve().parent
 # 화면 문구
 SERVICE_NAME = "교육용 흉부 X-ray 판독 연습 PACS"
 EDU_NOTICE = "공개 데이터 기반 모의 케이스 · 교육용 · 실제 진단 아님"
+MODEL_PREPARING = "AI 모델을 준비하는 중입니다. 잠시만 기다려 주세요."
 
 # 로그아웃 직후 표시 (세션 키). 로그아웃 뒤 로그인 화면에서는 "로그인이 필요합니다."를 띄우지 않는다.
 _LOGGED_OUT_KEY = "just_logged_out"
@@ -166,6 +167,9 @@ def main() -> None:
     """로그인 여부에 따라 페이지를 등록하고 실행한다."""
     st.set_page_config(layout="wide")
     setup_logging()
+    # 앱이 켜진 뒤 첫 접속에서만 실제로 내려받고 불러온다. 그 뒤로는 캐시라 문구가 보이지 않는다 (0.5초 뒤에 보임).
+    with st.spinner(MODEL_PREPARING):
+        ai_model.warm_up_model()
 
     user = auth.current_user(st.session_state)
     if user is None:

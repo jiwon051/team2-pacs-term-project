@@ -48,3 +48,10 @@ def test_overlay_styles_match_screen_spec():
     assert config.OVERLAY_AI["dash"] != config.OVERLAY_ZONE_GRID["dash"]
     assert "solid" not in (config.OVERLAY_AI["dash"], config.OVERLAY_ZONE_GRID["dash"])
     assert config.VIEWER_ZOOM_OUT == 2  # [축소]는 범위를 2배로 (5.2)
+    assert config.VIEWER_HEIGHT == 700  # 뷰어 영상 칸 높이(px)
+
+
+def test_threshold_candidates_match_rule():
+    """임계값 실험 비교 값이 계산·처리 규칙 12.1과 같고, 추론 하한 이상인지 확인한다."""
+    assert config.THRESHOLD_CANDIDATES == (0.1, 0.2, 0.3, 0.4, 0.5)
+    assert min(config.THRESHOLD_CANDIDATES) >= config.AI_MIN_CONF

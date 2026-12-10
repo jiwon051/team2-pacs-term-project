@@ -23,12 +23,16 @@ import firebase_admin
 from firebase_admin import credentials, firestore
 from google.cloud.firestore_v1.base_query import FieldFilter
 
+from pacs.ai_model import apply_threshold
 from pacs.config import (
+    AI_DONE,
     ANSWER_FILTER_NONE,
     ASSIGNED,
     CANCELLED,
+    CASE_PENDING_ANSWER,
     FEEDBACK_DONE,
     FIREBASE_CREDENTIALS,
+    GRADED,
     KST,
     ROLE_INSTRUCTOR,
     ROLE_STUDENT,
@@ -46,9 +50,13 @@ from pacs.status import (
     check_assign,
     check_cancel,
     check_role,
+    check_submit,
     check_transition,
+    check_view_answer,
     make_history,
+    state_message,
 )
+from pacs.report import make_attempt, make_roi_stats
 
 logger = logging.getLogger("pacs.db")
 
@@ -185,6 +193,99 @@ def _set_status(tx, user: dict, ref, current: Optional[dict], to_status: str, fi
 def get_user(uid: str) -> Optional[dict]:
     """로그인할 때 본인 uid의 users 문서를 읽는다. 없으면 None (요청 사용자 검사 없음, 03 8장)."""
     return _get(USERS, uid)
+
+
+# ai_results 문서에 저장하는 필드 (02 데이터 명세서 1.10, history 제외)
+_AI_RESULT_FIELDS = (
+    "model", "version", "source", "input_size", "threshold", "boxes", "zones",
+    "ai_label", "status", "error", "inference_ms", "run_at",
+)
+
+
+@db_function
+def save_ai_result(user, case_id: str, result: dict) -> None:
+    """AI 실행 결과를 ai_results/{케이스ID}에 저장한다. 이미 있으면 이전 결과를 history 에 쌓는다 (05 14장)."""
+    check_role(user, ROLE_INSTRUCTOR)
+
+    def work(tx):
+        """케이스가 정답 대기인지 다시 확인하고 결과를 바꿔 쓴다."""
+        case = _get_in_tx(tx, _ref(CASES, case_id))
+        if case is None:
+            raise InvalidState(MSG_NOT_FOUND)
+        if case.get("status") != CASE_PENDING_ANSWER:
+            raise InvalidState(state_message(case.get("status")))
+        ref = _ref(AI_RESULTS, case_id)
+        old = _get_in_tx(tx, ref)
+
+        data = {k: result.get(k) for k in _AI_RESULT_FIELDS}
+        data["run_at"] = SERVER_TIME
+        history = list(old.get("history", [])) if old else []
+        if old:
+            history.append({k: v for k, v in old.items() if k not in ("history", "id")})
+        data["history"] = history
+        # AI 다시 실행은 상태 변경이 아니므로 status_history 에 쓰지 않는다 (03 12장)
+        tx.set(ref, data)
+
+    run_transaction(work)
+
+
+@db_function
+def get_ai_result(user, case_id: str, assignment_id: Optional[str] = None) -> Optional[dict]:
+    """AI 결과를 읽는다. 지도자는 항상, 실습생은 본인 배정이 채점 완료·피드백 완료일 때 최신 결과만 받는다."""
+    check_role(user, ROLE_INSTRUCTOR, ROLE_STUDENT)
+    if user["role"] == ROLE_STUDENT:
+        assignment = _get(ASSIGNMENTS, assignment_id) if assignment_id else None
+        if assignment is None or assignment.get("case_id") != case_id:
+            raise PermissionDenied()
+        check_view_answer(user, assignment)
+    result = _get(AI_RESULTS, case_id)
+    if result is not None and user["role"] == ROLE_STUDENT:
+        result.pop("history", None)
+    return result
+
+
+@db_function
+def list_ai_results_for_experiment(user) -> list[dict]:
+    """임계값 실험용으로 ai_results 마다 케이스의 source_id·width·height 를 붙여 케이스 ID순으로 돌려준다."""
+    check_role(user, ROLE_INSTRUCTOR)
+    cases = {c["id"]: c for c in _all(CASES)}
+    rows = []
+    for r in _all(AI_RESULTS):
+        case = cases.get(r["id"])
+        if case is None:
+            continue
+        rows.append({
+            "case_id": r["id"],
+            "source_id": case.get("source_id"),
+            "width": case.get("width"),
+            "height": case.get("height"),
+            "status": r.get("status"),
+            "boxes": r.get("boxes", []),
+        })
+    return sorted(rows, key=lambda row: row["case_id"])
+
+
+@db_function
+def recalc_ai_threshold(user, threshold: float) -> int:
+    """저장된 박스로 성공한 ai_results 의 zones·ai_label·threshold 를 다시 계산하고 고친 수를 돌려준다 (05 12장)."""
+    check_role(user, ROLE_INSTRUCTOR)
+    cases = {c["id"]: c for c in _all(CASES)}
+    case_ids = [r["id"] for r in _all(AI_RESULTS) if r["id"] in cases]
+
+    def work(tx):
+        """결과를 다시 읽어 성공한 것만 고친다. 추론은 다시 하지 않는다."""
+        refs = {cid: _ref(AI_RESULTS, cid) for cid in case_ids}
+        current = {cid: _get_in_tx(tx, ref) for cid, ref in refs.items()}
+        count = 0
+        for cid, doc in current.items():
+            if doc is None or doc.get("status") != AI_DONE:
+                continue
+            case = cases[cid]
+            tx.update(refs[cid], apply_threshold(doc.get("boxes", []), case["width"], case["height"], threshold))
+            count += 1
+        return count
+
+    return run_transaction(work)
 
 
 # 내 과제 탭별 정렬 기준 시각 (화면 명세서 7.2): 미판독 = 배정 시각, 판독 완료 = 제출 시각, 피드백 완료 = 코멘트 시각
@@ -349,7 +450,7 @@ def list_case_assignments(user, case_id: str) -> list[dict]:
 
 @db_function
 def assign_case(user, case_id: str, student_uids: list[str]) -> dict:
-    """케이스를 학생들에게 배정한다. 이미 받은 학생은 건너뛰고, 취소됐던 학생은 다시 배정한다 (03 13장)."""
+    """케이스를 학생들에게 배정한다. 이미 받은 학생은 건너뛰고 취소됐던 학생은 다시 배정한다 (03 13장)."""
     check_role(user, ROLE_INSTRUCTOR)
     uids = list(dict.fromkeys(student_uids or []))
 
@@ -402,6 +503,36 @@ def cancel_assignment(user, assignment_id: str) -> None:
         _set_status(tx, user, ref, current, CANCELLED, {"updated_at": SERVER_TIME})
 
     run_transaction(work)
+
+
+@db_function
+def submit_attempt(user, assignment_id: str, view_image) -> str:
+    """판독을 제출하고 판독 리포트 ID를 돌려준다. 채점 완료 전환, draft 비우기, 정답 잠금도 같이 한다."""
+    # view_image: 화면에 띄운 보기용 영상. ROI 통계를 여기서 다시 잰다
+    check_role(user, ROLE_STUDENT)
+
+    def work(tx):
+        """배정과 정답을 다시 읽고, 판독 중일 때만 제출한다."""
+        ref = _ref(ASSIGNMENTS, assignment_id)
+        assignment = _get_in_tx(tx, ref)
+        if assignment is None:
+            raise InvalidState(MSG_NOT_FOUND)
+        draft = assignment.get("draft") or {}
+        check_submit(user, assignment, draft.get("label"))
+        answer_ref = _ref(ANSWER_KEYS, assignment["case_id"])
+        answer = _get_in_tx(tx, answer_ref)
+        if answer is None:
+            raise InvalidState(MSG_NOT_FOUND)
+
+        attempt = make_attempt(assignment, draft, answer, make_roi_stats(view_image, draft))
+        attempt["submitted_at"] = SERVER_TIME
+        attempt_ref = _ref(ATTEMPTS)
+        tx.set(attempt_ref, attempt)
+        _set_status(tx, user, ref, assignment, GRADED, {"draft": {}, "updated_at": SERVER_TIME})
+        tx.update(answer_ref, {"locked": True})
+        return attempt_ref.id
+
+    return run_transaction(work)
 
 
 # === C 구역 === 케이스 등록·번호표(meta/counters), 정답 확정·수정(answer_keys), 피드백 코멘트(feedback), 피드백 대기·완료 업무
