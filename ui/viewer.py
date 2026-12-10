@@ -1,0 +1,237 @@
+"""영상 뷰어 (화면 명세서 5·6장): 확대·이동·축소·화면 초기화, 박스 그리기, 겹침 표시, 귀퉁이 정보.
+
+S-03 판독, S-04 판독 리포트, S-08 정답 입력이 함께 쓴다. 영상은 원본 픽셀 크기 그대로 좌표축에 놓고
+(픽셀 i는 i-0.5 ~ i+0.5), 보이는 범위(view)는 (x0, x1, y0, y1) 튜플이다. 앞의 함수들은 화면 없이 계산만 한다.
+"""
+
+from __future__ import annotations
+
+from typing import Callable, Sequence
+
+import numpy as np
+import plotly.express as px
+import plotly.graph_objects as go
+import streamlit as st
+
+from pacs import config
+from pacs.roi import box_from_points
+
+View = tuple[float, float, float, float]  # (x0, x1, y0, y1), x0 < x1, y0 < y1
+
+MODE_ZOOM = "확대"
+MODE_PAN = "이동"
+
+
+# ---------------------------------------------------------------------------
+# 보이는 범위 계산 (화면 없이 테스트할 수 있다)
+# ---------------------------------------------------------------------------
+def full_view(width: int, height: int) -> View:
+    """영상 전체가 보이는 범위를 돌려준다."""
+    return (-0.5, width - 0.5, -0.5, height - 0.5)
+
+
+def _clamp(view: View, width: int, height: int) -> View:
+    """크기는 그대로 두고 범위가 영상 밖으로 나가지 않게 옮긴다 (영상보다 크면 영상 크기로 줄인다)."""
+    x0, x1, y0, y1 = view
+    w, h = min(x1 - x0, width), min(y1 - y0, height)
+    x0 = max(-0.5, min(x0, width - 0.5 - w))
+    y0 = max(-0.5, min(y0, height - 0.5 - h))
+    return (x0, x0 + w, y0, y0 + h)
+
+
+def zoom_to(xs: Sequence[float], ys: Sequence[float], width: int, height: int) -> View | None:
+    """드래그한 박스로 확대한 범위를 만든다. 영상 비율에 맞게 넓히고, 1픽셀보다 작으면 None."""
+    x0, x1 = max(min(xs), -0.5), min(max(xs), width - 0.5)
+    y0, y1 = max(min(ys), -0.5), min(max(ys), height - 0.5)
+    w, h = x1 - x0, y1 - y0
+    if w < 1 or h < 1:
+        return None
+    # 찌그러져 보이지 않게 영상과 같은 가로세로 비율로 맞춘다 (박스 중심 기준)
+    aspect = width / height
+    if w / h < aspect:
+        w = h * aspect
+    else:
+        h = w / aspect
+    cx, cy = (x0 + x1) / 2, (y0 + y1) / 2
+    return _clamp((cx - w / 2, cx + w / 2, cy - h / 2, cy + h / 2), width, height)
+
+
+def pan(view: View, start: tuple[float, float], end: tuple[float, float], width: int, height: int) -> View:
+    """드래그한 방향·거리만큼 보이는 범위를 옮긴다 (영상이 마우스를 따라가는 방향)."""
+    dx, dy = end[0] - start[0], end[1] - start[1]
+    x0, x1, y0, y1 = view
+    return _clamp((x0 - dx, x1 - dx, y0 - dy, y1 - dy), width, height)
+
+
+def zoom_out(view: View, width: int, height: int) -> View:
+    """보이는 범위를 중심 기준으로 넓힌다 (영상 전체보다 넓어지지 않음)."""
+    x0, x1, y0, y1 = view
+    cx, cy = (x0 + x1) / 2, (y0 + y1) / 2
+    w, h = (x1 - x0) * config.VIEWER_ZOOM_OUT, (y1 - y0) * config.VIEWER_ZOOM_OUT
+    return _clamp((cx - w / 2, cx + w / 2, cy - h / 2, cy + h / 2), width, height)
+
+
+# ---------------------------------------------------------------------------
+# 그림 만들기
+# ---------------------------------------------------------------------------
+def _add_box(fig: go.Figure, box: dict, style: dict, label: str | None = None) -> None:
+    """박스 {x, y, w, h}를 영상 위에 테두리로 그린다 (칸 경계: x-0.5 ~ x+w-0.5)."""
+    x0, y0 = box["x"] - 0.5, box["y"] - 0.5
+    fig.add_shape(
+        type="rect", x0=x0, y0=y0, x1=x0 + box["w"], y1=y0 + box["h"],
+        line={"color": style["color"], "width": style["width"], "dash": style["dash"]},
+    )
+    if label:
+        fig.add_annotation(
+            x=x0, y=y0, text=label, showarrow=False, xanchor="left", yanchor="bottom",
+            font={"color": style["color"], "size": config.VIEWER_CORNER_FONT_SIZE},
+        )
+
+
+def _corner(fig: go.Figure, text: str, x: float, y: float, xanchor: str, yanchor: str) -> None:
+    """영상 귀퉁이에 고정되는 밝은 회색 작은 글씨를 쓴다 (확대·이동해도 제자리, 영상 칸 기준)."""
+    fig.add_annotation(
+        xref="x domain", yref="y domain", x=x, y=y, text=text, showarrow=False, xanchor=xanchor, yanchor=yanchor,
+        font={"color": config.VIEWER_CORNER_COLOR, "size": config.VIEWER_CORNER_FONT_SIZE},
+    )
+
+
+def build_figure(
+    image: np.ndarray,
+    view: View,
+    *,
+    case_id: str,
+    projection: str,
+    process_label: str | None = None,
+    answer_boxes: Sequence[dict] | None = None,
+    ai_boxes: Sequence[dict] | None = None,
+    roi: dict | None = None,
+) -> go.Figure:
+    """영상·보이는 범위·겹침 표시·귀퉁이 정보로 Plotly 그림을 만든다."""
+    height, width = image.shape[:2]
+    fig = px.imshow(image, binary_string=True)
+    fig.update_traces(hoverinfo="skip", hovertemplate=None)
+    fig.update_coloraxes(showscale=False)
+    x0, x1, y0, y1 = view
+    fig.update_layout(
+        dragmode="select", margin={"l": 0, "r": 0, "t": 0, "b": 0}, height=config.VIEWER_HEIGHT,
+        xaxis={"range": [x0, x1], "visible": False, "constrain": "domain"},
+        yaxis={"range": [y1, y0], "visible": False, "scaleanchor": "x", "constrain": "domain"},
+    )
+    for box in answer_boxes or []:
+        _add_box(fig, box, config.OVERLAY_ANSWER)
+    for box in ai_boxes or []:
+        _add_box(fig, box, config.OVERLAY_AI, f"AI {box['conf']:.2f}")
+    if roi is not None:
+        _add_box(fig, roi, config.OVERLAY_ROI)
+    _corner(fig, f"{case_id} / {projection}", 0.01, 0.99, "left", "top")
+    _corner(fig, f"{width} × {height} / {process_label or '원본'}", 0.99, 0.99, "right", "top")
+    _corner(fig, "R", 0.01, 0.5, "left", "middle")
+    _corner(fig, "교육용", 0.99, 0.01, "right", "bottom")
+    return fig
+
+
+def _legend(answer_boxes, ai_boxes, roi, can_draw_roi: bool) -> str:
+    """영상 아래 범례 한 줄 (색과 선 모양을 함께 적는다)."""
+    def item(style: dict, text: str) -> str:
+        return f'<span style="color:{style["color"]}">{text}</span>'
+
+    items = []
+    if answer_boxes is not None:
+        items.append(item(config.OVERLAY_ANSWER, "━ 정답 박스"))
+    if ai_boxes is not None:
+        items.append(item(config.OVERLAY_AI, "┅ AI 박스(참고)"))
+    if roi is not None or can_draw_roi:
+        items.append(item(config.OVERLAY_ROI, "━ ROI"))
+    return " · ".join(items)
+
+
+# ---------------------------------------------------------------------------
+# 화면
+# ---------------------------------------------------------------------------
+def render_viewer(
+    image: np.ndarray,
+    key: str,
+    *,
+    case_id: str,
+    projection: str,
+    draw: str | None = None,
+    on_draw: Callable[[dict], None] | None = None,
+    on_reset: Callable[[], None] | None = None,
+    process_label: str | None = None,
+    answer_boxes: Sequence[dict] | None = None,
+    ai_boxes: Sequence[dict] | None = None,
+    roi: dict | None = None,
+) -> None:
+    """도구 막대와 영상을 그린다.
+
+    draw: 그리기 모드 이름 ("ROI" 또는 "박스"). None이면 [확대 / 이동]만 둔다.
+    on_draw: 박스를 그리면 원본 픽셀 정수 {x, y, w, h}로 불린다 (범위 검사는 부르는 쪽 몫). 부른 뒤 화면을 다시 그린다.
+    on_reset: [화면 초기화]를 누르면 불린다 (처리 해제는 부르는 쪽 몫).
+    answer_boxes·ai_boxes: None이면 그 표시를 쓰지 않는 화면, 목록이면 그린다 (AI 박스는 conf 필요).
+    """
+    height, width = image.shape[:2]
+    view_key, shape_key, draw_key = f"{key}_view", f"{key}_shape", f"{key}_draws"
+    if st.session_state.get(shape_key) != (width, height):  # 처음이거나 다른 영상이면 전체 보기
+        st.session_state[shape_key] = (width, height)
+        st.session_state[view_key] = full_view(width, height)
+        st.session_state[draw_key] = 0
+    view: View = st.session_state[view_key]
+
+    def _set_view(new_view: View) -> None:
+        st.session_state[view_key] = new_view
+
+    def _reset() -> None:
+        _set_view(full_view(width, height))
+        if on_reset:
+            on_reset()
+
+    draw_mode = f"{draw} 그리기" if draw else None
+    modes = [MODE_ZOOM, MODE_PAN] + ([draw_mode] if draw_mode else [])
+    col_mode, col_out, col_reset = st.columns([3, 1, 1])
+    mode = col_mode.radio("모드", modes, horizontal=True, key=f"{key}_mode", label_visibility="collapsed")
+    col_out.button(
+        "축소", key=f"{key}_out", disabled=view == full_view(width, height),
+        on_click=lambda: _set_view(zoom_out(view, width, height)),
+    )
+    col_reset.button("화면 초기화", key=f"{key}_reset", on_click=_reset)
+
+    fig = build_figure(
+        image, view, case_id=case_id, projection=projection, process_label=process_label,
+        answer_boxes=answer_boxes, ai_boxes=ai_boxes, roi=roi,
+    )
+    # 스타일 요소는 모드와 상관없이 항상 두어서 모드를 바꿔도 영상 위치가 밀리지 않게 한다
+    pan_css = (
+        ".nsewdrag{cursor:move !important}.select-outline,.selectionlayer,.outline-controllers{display:none !important}"
+        if mode == MODE_PAN
+        else ""
+    )
+    st.markdown(f"<style>{pan_css}</style>", unsafe_allow_html=True)
+    if mode == MODE_PAN:  # 이동 모드: 드래그 박스·선택 영역을 숨긴다
+        fig.update_layout(newselection={"line": {"color": "rgba(0,0,0,0)", "width": 1}}, activeselection={"opacity": 0})
+    chart_key = f"{key}_chart_{mode}_{[round(v, 1) for v in view]}_{st.session_state[draw_key]}"
+    event = st.plotly_chart(
+        fig, key=chart_key, on_select="rerun", selection_mode="box", width="stretch",
+        config={"displayModeBar": False},  # Plotly 도구 막대를 통째로 숨긴다 (귀퉁이 글자를 가리지 않게)
+    )
+    legend = _legend(answer_boxes, ai_boxes, roi, draw == "ROI")
+    if legend:
+        st.markdown(legend, unsafe_allow_html=True)
+
+    boxes = event["selection"]["box"]
+    if not boxes:
+        return
+    xs, ys = boxes[-1]["x"], boxes[-1]["y"]  # 여러 개가 넘어오면 마지막 것만 쓴다
+    if mode == MODE_ZOOM:
+        new_view = zoom_to(xs, ys, width, height)
+    elif mode == MODE_PAN:  # [시작점, 끝점] 순서로 온다
+        new_view = pan(view, (xs[0], ys[0]), (xs[1], ys[1]), width, height)
+    else:
+        if on_draw:
+            on_draw(box_from_points(xs, ys))
+        st.session_state[draw_key] += 1  # 차트를 새로 만들어 선택 박스를 지운다
+        st.rerun()
+        return
+    if new_view is not None and new_view != view:
+        _set_view(new_view)
+        st.rerun()
