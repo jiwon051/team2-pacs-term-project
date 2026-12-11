@@ -84,3 +84,8 @@ def test_threshold_candidates_match_rule():
     """임계값 실험 비교 값이 계산·처리 규칙 12.1과 같고, 추론 하한 이상인지 확인한다."""
     assert config.THRESHOLD_CANDIDATES == (0.1, 0.2, 0.3, 0.4, 0.5)
     assert min(config.THRESHOLD_CANDIDATES) >= config.AI_MIN_CONF
+
+
+def test_results_cache_ttl_is_short():
+    """결과 표 캐시 시간이 짧게(1분) 잡혀 있는지 확인한다 (N-08)."""
+    assert config.RESULTS_CACHE_TTL == 60
