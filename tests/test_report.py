@@ -3,7 +3,15 @@ import numpy as np
 import pytest
 
 from pacs.processing import apply_processing
-from pacs.report import make_attempt, make_roi_stats
+from pacs.report import (
+    ai_summary,
+    compare_rows,
+    make_attempt,
+    make_roi_stats,
+    score_text,
+    score_zones_text,
+    zone_names,
+)
 from pacs.roi import roi_stats
 
 ASSIGNMENT = {"id": "CXR-007_sA", "case_id": "CXR-007", "student_uid": "sA", "status": "in_review"}
@@ -77,3 +85,42 @@ def test_make_attempt_drops_source_without_roi():
     """ROI가 없으면 기준 처리도 빈 값으로 둔다."""
     attempt = make_attempt(ASSIGNMENT, {"label": "normal", "roi_source": CLAHE}, {"label": "normal"}, {})
     assert attempt["roi_source"] == {}
+
+
+# 리포트 화면 글자
+SCORE = {"label_ok": True, "hit": ["RM"], "miss": ["LM"], "over": [], "perfect": False}
+AI = {"status": "done", "ai_label": "pneumonia", "threshold": 0.3, "zones": ["RM", "LM"],
+      "boxes": [{"conf": 0.72}, {"conf": 0.41}, {"conf": 0.9 - 0.65}]}
+
+
+def test_score_text():
+    """06 10.2 예."""
+    assert score_text(SCORE) == "판단 ○ · 적중 1 · 누락 1 · 과잉 0 · 완전 정답 ×"
+    assert score_zones_text(SCORE) == "적중 우중 · 누락 좌중"
+
+
+def test_zone_names_sorted():
+    assert zone_names(["LM", "RM"]) == "우중, 좌중"
+    assert zone_names([]) == "—"
+
+
+def test_ai_summary():
+    """임계값 이상 박스 중 최고 확신도."""
+    assert ai_summary(AI) == "폐렴 의심 (확신도 0.72)"
+    assert ai_summary({**AI, "ai_label": "normal", "zones": [], "boxes": [{"conf": 0.2}]}) == "정상"
+    assert ai_summary({**AI, "status": "failed"}) == "AI 결과 없음"
+    assert ai_summary(None) == "AI 결과 없음"
+
+
+def test_compare_rows():
+    """06 10.2 3열 비교 예."""
+    attempt = {"label": "pneumonia", "zones": ["RM"]}
+    answer = {"label": "pneumonia", "zones": ["RM", "LM"],
+              "explanation": "정답: 폐렴 의심 · 음영 위치: 우중, 좌중 구역 (RSNA 판독자 라벨 기준)"}
+    rows = compare_rows(attempt, AI, answer)
+    assert [list(r.values()) for r in rows] == [
+        ["판단", "폐렴 의심", "폐렴 의심 (확신도 0.72)", "폐렴 의심"],
+        ["구역", "우중", "우중, 좌중", "우중, 좌중"],
+        ["해설", "—", "—", "정답: 폐렴 의심 · 음영 위치: 우중, 좌중 구역 (RSNA 판독자 라벨 기준)"],
+    ]
+    assert compare_rows(attempt, None, answer)[1]["AI 판독 (참고)"] == "—"
