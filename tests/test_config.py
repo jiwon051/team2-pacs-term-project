@@ -24,6 +24,12 @@ def test_page_constants_are_registered_pages():
     assert config.REPORT_PAGE in pages
     assert config.ANSWER_PAGE == "pages/instructor_answer.py"
     assert config.ANSWER_PAGE in pages
+    # 로그인 뒤 첫 화면은 실습생 S-02, 지도자 S-06 (화면 명세서 2장)
+    assert config.HOME_PAGES == {
+        config.ROLE_STUDENT: "pages/student_worklist.py",
+        config.ROLE_INSTRUCTOR: "pages/instructor_cases.py",
+    }
+    assert set(config.HOME_PAGES.values()) <= pages
 
 
 def test_zone_order():

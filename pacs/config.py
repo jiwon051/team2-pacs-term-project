@@ -88,6 +88,11 @@ REVIEW_PAGE = "pages/student_review.py"  # S-03 판독
 REPORT_PAGE = "pages/report.py"  # S-04 판독 리포트
 # 케이스 목록(S-06)의 [정답 입력]·[정답 보기·수정]이 여는 화면 파일 (화면 명세서 7.6)
 ANSWER_PAGE = "pages/instructor_answer.py"  # S-08 정답 입력
+# 로그인 뒤 첫 화면이자 판독 리포트(S-04)의 [목록으로]가 여는 화면 파일 (화면 명세서 2장, 4.7)
+HOME_PAGES = {
+    ROLE_STUDENT: "pages/student_worklist.py",  # S-02 내 과제
+    ROLE_INSTRUCTOR: "pages/instructor_cases.py",  # S-06 케이스 목록
+}
 
 # ---------------------------------------------------------------------------
 # 판단
