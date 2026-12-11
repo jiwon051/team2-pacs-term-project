@@ -558,3 +558,63 @@ def test_submit_bad_roi_saves_nothing(fake):
         db.submit_attempt(STU_A, "CXR-007_sA", VIEW)
     assert attempts(fake) == []
     assert fake.store[db.ASSIGNMENTS]["CXR-007_sA"]["status"] == IN_REVIEW
+
+
+# ---------------------------------------------------------------------------
+# === B 구역 === 판독 리포트
+# ---------------------------------------------------------------------------
+def seed_report(fake, status=GRADED, with_attempt=True):
+    """리포트 테스트 데이터."""
+    seed_people(fake)
+    put(fake, db.CASES, "CXR-007", {"status": CASE_READY, "view_position": "PA"})
+    put(fake, db.ASSIGNMENTS, "CXR-007_sA", {"case_id": "CXR-007", "student_uid": "sA", "status": status})
+    put(fake, db.ANSWER_KEYS, "CXR-007", {"label": "pneumonia", "zones": ["RM"], "history": [{"label": "normal"}]})
+    put(fake, db.AI_RESULTS, "CXR-007", {"ai_label": "pneumonia", "boxes": [], "history": [{"zones": []}]})
+    put(fake, db.FEEDBACK, "CXR-007_sA", {"comment": "좋아요", "author": "t1", "history": [{"comment": "처음"}]})
+    if with_attempt:
+        put(fake, db.ATTEMPTS, "a1", {"assignment_id": "CXR-007_sA", "attempt_no": 1, "label": "pneumonia"})
+        put(fake, db.ATTEMPTS, "a2", {"assignment_id": "CXR-007_sA", "attempt_no": 2, "label": "normal"})
+
+
+def test_report_for_student_hides_history(fake):
+    """실습생에게는 history가 빠진다."""
+    seed_report(fake)
+    report = db.get_report(STU_A, "CXR-007_sA")
+    assert report["attempt"]["id"] == "a2"  # 가장 큰 제출 차수
+    assert report["case"]["view_position"] == "PA"
+    assert report["student_name"] == "실습생A"
+    assert report["answer"]["zones"] == ["RM"]
+    assert report["feedback_author"] == "지도자"
+    for key in ("answer", "ai", "feedback"):
+        assert "history" not in report[key]
+
+
+def test_report_for_teacher_keeps_history(fake):
+    seed_report(fake)
+    report = db.get_report(TEACHER, "CXR-007_sA")
+    assert report["feedback"]["history"] == [{"comment": "처음"}]
+    assert report["answer"]["history"] == [{"label": "normal"}]
+
+
+def test_report_other_student_is_rejected(fake):
+    seed_report(fake)
+    with pytest.raises(PermissionDenied) as e:
+        db.get_report(STU_B, "CXR-007_sA")
+    assert e.value.message == "이 작업을 할 권한이 없습니다."
+
+
+def test_report_before_submit_is_rejected_for_student(fake):
+    """제출 전에는 실습생이 못 본다."""
+    seed_report(fake, status=IN_REVIEW, with_attempt=False)
+    with pytest.raises(InvalidState) as e:
+        db.get_report(STU_A, "CXR-007_sA")
+    assert e.value.message == "현재 상태(판독 중)에서는 할 수 없는 작업입니다."
+
+
+def test_report_not_found(fake):
+    """없는 배정이나 제출 전 배정."""
+    seed_report(fake, status=IN_REVIEW, with_attempt=False)
+    for user, target in ((TEACHER, "CXR-007_sA"), (STU_A, "CXR-999_sA")):
+        with pytest.raises(InvalidState) as e:
+            db.get_report(user, target)
+        assert e.value.message == "항목을 찾을 수 없습니다."
