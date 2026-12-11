@@ -192,15 +192,18 @@ def accounts(monkeypatch):
     store = {"old@test.com": "uid_old"}
 
     def get_by_email(email, app=None):
+        """이메일로 계정을 찾고, 없으면 UserNotFoundError."""
         if email not in store:
             raise fb_auth.UserNotFoundError("없음")
         return FakeAuthUser(store[email])
 
     def create_user(email, password, display_name, app=None):
+        """새 계정을 목록에 넣고 돌려준다."""
         store[email] = f"uid_{len(store)}"
         return FakeAuthUser(store[email])
 
     def update_user(uid, password=None, display_name=None, disabled=None, app=None):
+        """바꾼 값을 기록해 둔다."""
         updated.append((uid, password, display_name, disabled))
 
     updated = []

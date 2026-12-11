@@ -130,6 +130,7 @@ def test_mock_answer_always_wrong_when_accuracy_zero(truth_label, truth_zones):
 def test_mock_answer_same_seed_same_answers():
     """난수 시작값이 같으면 같은 답안이 나온다."""
     def run():
+        """같은 시작값으로 답안 10개를 만든다."""
         rng = random.Random(7)
         return [sd.mock_answer(rng, LABEL_PNEUMONIA, ["RU", "RM"], 0.5) for _ in range(10)]
     assert run() == run()
