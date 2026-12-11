@@ -269,7 +269,7 @@ def test_storage_save_no_overwrite_and_rollback(tmp_path: Path):
 
 
 def test_delete_result_file_and_missing_ok(tmp_path: Path):
-    """results/ 내 파일을 삭제하고, 없는 파일을 지워도 오류 없이 통과한다."""
+    """results/ 내 파일을 삭제하고, 없는 파일은 통과하며, results/ 밖 경로는 거절한다."""
     delete_result_file("results/not_exist.png", base_dir=tmp_path)
 
     rel_path = save_result_bytes("CXR-001_log1.png", b"dummy", base_dir=tmp_path)
@@ -277,6 +277,11 @@ def test_delete_result_file_and_missing_ok(tmp_path: Path):
 
     delete_result_file(rel_path, base_dir=tmp_path)
     assert not (tmp_path / rel_path).exists()
+
+    with pytest.raises(ValueError):
+        delete_result_file("views/a.png", base_dir=tmp_path)
+    with pytest.raises(ValueError):
+        delete_result_file("results/../views/a.png", base_dir=tmp_path)
 
 
 def test_load_gray_image_converts_color_to_2d_uint8(tmp_path: Path):
@@ -290,4 +295,3 @@ def test_load_gray_image_converts_color_to_2d_uint8(tmp_path: Path):
     assert arr.ndim == 2
     assert arr.shape == (32, 48)
     assert arr.dtype == np.uint8
-    

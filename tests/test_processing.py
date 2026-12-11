@@ -204,6 +204,8 @@ def test_otsu_through_apply_processing():
 CLAHE_PARAMS = config.PROCESSING_PARAMS[config.ALGO_CLAHE]
 CLAHE_CLIPS = CLAHE_PARAMS["clip_limit"]["values"]
 CLAHE_TILES = CLAHE_PARAMS["tile"]["values"]
+CLIP_DEFAULT = CLAHE_PARAMS["clip_limit"]["default"]
+TILE_DEFAULT = CLAHE_PARAMS["tile"]["default"]
 
 
 def _clahe_smooth_image():
@@ -226,42 +228,42 @@ def test_clahe_same_shape_and_type(clip_limit, tile):
 def test_clahe_raises_contrast():
     """밝기가 좁게 몰린 영상은 CLAHE 뒤에 밝기 퍼짐(표준편차)이 커진다."""
     image = np.random.default_rng(0).integers(100, 141, (64, 64), dtype=np.uint8)
-    assert apply_clahe(image, 2.0, 8).std() > image.std()
+    assert apply_clahe(image, CLIP_DEFAULT, TILE_DEFAULT).std() > image.std()
 
 
 def test_clahe_clip_limit_changes_result():
     """같은 영상에 clip_limit만 바꾸면 결과가 달라진다."""
     image = _clahe_smooth_image()
     low, high = min(CLAHE_CLIPS), max(CLAHE_CLIPS)
-    assert not np.array_equal(apply_clahe(image, low, 8), apply_clahe(image, high, 8))
+    assert not np.array_equal(apply_clahe(image, low, TILE_DEFAULT), apply_clahe(image, high, TILE_DEFAULT))
 
 
 def test_clahe_tile_changes_result():
     """같은 영상에 tile만 바꾸면 결과가 달라진다."""
     image = _clahe_smooth_image()
     small, large = min(CLAHE_TILES), max(CLAHE_TILES)
-    assert not np.array_equal(apply_clahe(image, 2.0, small), apply_clahe(image, 2.0, large))
+    assert not np.array_equal(apply_clahe(image, CLIP_DEFAULT, small), apply_clahe(image, CLIP_DEFAULT, large))
 
 
 def test_clahe_keeps_input():
     """처리 뒤에도 입력 영상은 바뀌지 않는다."""
     image = _clahe_smooth_image()
     before = image.copy()
-    apply_clahe(image, 2.0, 8)
+    apply_clahe(image, CLIP_DEFAULT, TILE_DEFAULT)
     assert np.array_equal(image, before)
 
 
 def test_clahe_small_non_square_image():
     """타일보다 작은 가로·세로가 다른 영상도 같은 크기로 처리된다."""
     image = np.random.default_rng(6).integers(0, 256, (5, 7), dtype=np.uint8)
-    assert apply_clahe(image, 2.0, max(CLAHE_TILES)).shape == (5, 7)
+    assert apply_clahe(image, CLIP_DEFAULT, max(CLAHE_TILES)).shape == (5, 7)
 
 
 def test_clahe_through_apply_processing():
     """apply_processing으로 불러도 apply_clahe와 같은 결과가 나온다."""
     image = _clahe_smooth_image()
-    result = apply_processing(image, config.ALGO_CLAHE, {"clip_limit": 2.0, "tile": 8})
-    assert np.array_equal(result, apply_clahe(image, 2.0, 8))
+    result = apply_processing(image, config.ALGO_CLAHE, {"clip_limit": CLIP_DEFAULT, "tile": TILE_DEFAULT})
+    assert np.array_equal(result, apply_clahe(image, CLIP_DEFAULT, TILE_DEFAULT))
 
 
 # ---------------------------------------------------------------------------
@@ -312,4 +314,3 @@ def test_canny_through_apply_processing():
     image = np.random.default_rng(8).integers(0, 256, (40, 30), dtype=np.uint8)
     result = apply_processing(image, config.ALGO_CANNY, {"low": 50, "high": 150, "sigma": 1.0})
     assert np.array_equal(result, apply_canny(image, 50, 150, 1.0))
-    

@@ -3,9 +3,10 @@
 from __future__ import annotations
 
 import logging
+from pathlib import Path
+
 import numpy as np
 from PIL import Image
-from pathlib import Path
 
 from pacs.config import ORIGINALS_DIR, PACS_DATA_DIR, RESULTS_DIR, VIEWS_DIR
 
@@ -125,7 +126,7 @@ def delete_result_file(relative_path: str, base_dir: Path | str | None = None) -
     root = get_data_root(base_dir)
     rel = Path(relative_path)
     if not rel.parts or rel.parts[0] != RESULTS_DIR:
-        rel = Path(RESULTS_DIR) / rel
+        raise ValueError(f"results/ 아래 파일만 삭제할 수 있습니다: {relative_path}")
 
     results_root = (root / RESULTS_DIR).resolve()
     target = (root / rel).resolve()

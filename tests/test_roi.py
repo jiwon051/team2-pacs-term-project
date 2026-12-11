@@ -3,7 +3,7 @@
 import numpy as np
 import pytest
 
-from pacs.roi import box_from_points, check_roi, roi_histogram, roi_stats, round_half_up
+from pacs.roi import MSG_ROI_TOO_SMALL, box_from_points, check_roi, roi_histogram, roi_stats, round_half_up
 
 MSG_OUT = "ROI가 영상 범위를 벗어났습니다."
 MSG_SMALL = "ROI가 너무 작습니다. 다시 그려 주세요."
@@ -163,3 +163,41 @@ def test_roi_histogram_rejects_bad_roi():
     image = np.zeros((10, 10), dtype=np.uint8)
     with pytest.raises(ValueError, match=f"^{MSG_SMALL}$"):
         roi_histogram(image, roi(2, 2, 0, 3))
+
+
+# --- 모양이 잘못된 ROI·영상 (저장 데이터가 깨졌을 때) ---
+@pytest.mark.parametrize(
+    "roi",
+    [{}, {"x": 1, "y": 1, "w": 5}, {"x": 1.0, "y": 1, "w": 5, "h": 5}, {"x": True, "y": 1, "w": 5, "h": 5}, None, [1, 1, 5, 5]],
+)
+def test_check_roi_rejects_malformed_roi(roi):
+    """키가 빠졌거나 정수가 아닌(실수·bool) ROI는 TypeError·KeyError가 아니라 ValueError로 거절한다."""
+    with pytest.raises(ValueError, match=f"^{MSG_ROI_TOO_SMALL}$"):
+        check_roi(roi, 1024, 1024)
+
+
+def test_check_roi_accepts_numpy_integers():
+    """numpy 정수로 된 ROI도 통과한다."""
+    check_roi({"x": np.int64(1), "y": np.int32(1), "w": np.int64(5), "h": np.int64(5)}, 10, 10)
+
+
+@pytest.mark.parametrize("dtype", [np.float32, np.uint16, np.int32])
+def test_roi_histogram_rejects_non_uint8_image(dtype):
+    """uint8이 아닌 영상은 히스토그램을 만들지 않고 거절한다."""
+    with pytest.raises(TypeError, match="uint8"):
+        roi_histogram(np.zeros((4, 4), dtype=dtype), {"x": 0, "y": 0, "w": 2, "h": 2})
+
+
+def test_check_roi_small_numpy_integers_do_not_overflow():
+    """np.uint8 같은 작은 정수는 x + w가 넘쳐도 범위 검사를 통과하지 못한다."""
+    roi = {"x": np.uint8(200), "y": np.uint8(0), "w": np.uint8(100), "h": np.uint8(10)}
+    with pytest.raises(ValueError, match="벗어났습니다"):
+        check_roi(roi, 256, 256)
+
+
+def test_check_roi_malformed_roi_is_logged(caplog):
+    """깨진 ROI를 거절할 때 내부 기록(로그)을 남긴다."""
+    with caplog.at_level("ERROR", logger="pacs.roi"):
+        with pytest.raises(ValueError):
+            check_roi({}, 10, 10)
+    assert "잘못된 ROI" in caplog.text
