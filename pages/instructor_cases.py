@@ -11,6 +11,7 @@ import streamlit as st
 from pacs import db
 from pacs.config import (
     ANSWER_FILTER_NONE,
+    ANSWER_PAGE,
     ASSIGNED,
     CASE_PENDING_ANSWER,
     CASE_READY,
@@ -27,7 +28,6 @@ from pacs.status import MSG_LOAD_FAILED, InvalidState, PermissionDenied
 from ui.common import format_time, require_login, status_cell_style, status_label
 
 APP_DIR = Path(__file__).resolve().parent.parent
-ANSWER_PAGE = "pages/instructor_answer.py"  # S-08 정답 입력
 
 # 화면 문구 (06 4.5, 4.8, 7.6)
 TITLE = "케이스 목록"
@@ -47,9 +47,12 @@ LABEL_OPTIONS = [None, LABEL_NORMAL, LABEL_PNEUMONIA, ANSWER_FILTER_NONE]
 LABEL_OPTION_NAMES = {None: "전체", **LABEL_NAMES, ANSWER_FILTER_NONE: "정답 없음"}
 STATUS_OPTIONS = [None, CASE_PENDING_ANSWER, CASE_READY]
 
-# 세션 키: 다시 그린 뒤 보여 줄 결과 문구, 처리 중인 배정
+# 세션 키: 결과 문구, 처리할 배정, 검색 조건과 표 번호, 배정 현황에 보였던 배정 ID
 _FLASH_KEY = "s06_flash"
 _ASSIGN_KEY = "s06_assigning"
+_FILTERS_KEY = "s06_filters"
+_TABLE_NO_KEY = "s06_table_no"
+_SHOWN_IDS_KEY = "s06_shown_{case_id}"
 
 logger = logging.getLogger(__name__)
 
@@ -146,6 +149,14 @@ def show_filters(students: list[dict]) -> dict:
             "label": label, "status": status, "student_uid": student_uid}
 
 
+def cases_table_key(filters: dict) -> str:
+    """검색 조건이 바뀌면 표 key를 바꿔 이전 선택을 비운다."""
+    if st.session_state.get(_FILTERS_KEY) != filters:
+        st.session_state[_FILTERS_KEY] = filters
+        st.session_state[_TABLE_NO_KEY] = st.session_state.get(_TABLE_NO_KEY, 0) + 1
+    return f"cases_table_{st.session_state[_TABLE_NO_KEY]}"
+
+
 def show_detail(user: dict, case: dict) -> None:
     """고른 케이스 하나의 정보와 배정 현황을 보여 준다."""
     with st.container(border=True):
@@ -162,22 +173,34 @@ def show_detail(user: dict, case: dict) -> None:
         rows = db.list_case_assignments(user, case["id"])
         if not rows:
             return
+        # 클릭·선택은 줄 번호로 오므로, 그 표에 보였던 배정 ID로 바꿔 찾는다
+        ids_key = _SHOWN_IDS_KEY.format(case_id=case["id"])
+        shown = st.session_state.get(ids_key, [])
+        st.session_state[ids_key] = [r["id"] for r in rows]
+        by_id = {r["id"]: r for r in rows}
+
+        def row_at(i: int) -> dict | None:
+            """보였던 표의 i번째 줄에 해당하는 배정."""
+            return by_id.get(shown[i]) if i < len(shown) else None
+
         st.markdown("**배정 현황**")
+        click_key = f"cancel_click_{case['id']}"
+        click = st.session_state.get(click_key)
         event = st.dataframe(
             assignment_table(rows).style.map(status_cell_style, subset=["상태"]),
             hide_index=True,
             on_select="rerun",
             selection_mode="single-row",
-            key="assignment_table",
+            key=f"assignment_table_{case['id']}",
             alt="이 케이스의 학생별 배정 현황",
-            column_config={CANCEL_LABEL: st.column_config.ButtonColumn(" ", key="cancel_click")},
+            column_config={CANCEL_LABEL: st.column_config.ButtonColumn(" ", key=click_key)},
         )
-        click = st.session_state.get("cancel_click")
-        if click is not None:
-            confirm_cancel(user, rows[click["row"]])
-        selected = event.selection.rows
-        if selected and rows[selected[0]]["status"] in (GRADED, FEEDBACK_DONE):
-            open_page(REPORT_PAGE, assignment=rows[selected[0]]["id"])
+        target = row_at(click["row"]) if click is not None else None
+        if target and target["status"] == ASSIGNED:
+            confirm_cancel(user, target)
+        selected = row_at(event.selection.rows[0]) if event.selection.rows else None
+        if selected and selected["status"] in (GRADED, FEEDBACK_DONE):
+            open_page(REPORT_PAGE, assignment=selected["id"])
 
 
 def show_pending_notice(count: int) -> None:
@@ -190,7 +213,7 @@ def show_pending_notice(count: int) -> None:
                 on_click=lambda: st.session_state.update(f_status=CASE_PENDING_ANSWER))
 
 
-def show_assign(user: dict, students: list[dict], picked: list[dict]) -> None:
+def show_assign(user: dict, students: list[dict], picked: list[dict], job: tuple | None) -> None:
     """고른 케이스의 배정 칸. 정답 대기는 빼고, 처리 중에는 [배정]을 끈다."""
     pending = [c["id"] for c in picked if c["status"] == CASE_PENDING_ANSWER]
     if pending:
@@ -198,14 +221,12 @@ def show_assign(user: dict, students: list[dict], picked: list[dict]) -> None:
     case_ids = [c["id"] for c in picked if c["status"] != CASE_PENDING_ANSWER]
     if not case_ids:
         return
-    job = st.session_state.get(_ASSIGN_KEY)
     names = {s["uid"]: s["name"] for s in students}
     with st.container(horizontal=True, vertical_alignment="bottom"):
         uids = st.multiselect("실습생", list(names), format_func=names.get, key="assign_students")
         st.button("배정", key="assign", disabled=not uids or job is not None,
                   on_click=lambda: st.session_state.update({_ASSIGN_KEY: (case_ids, uids)}))
     if job is not None:
-        del st.session_state[_ASSIGN_KEY]
         run_assign(user, *job)
         st.rerun()
 
@@ -215,11 +236,16 @@ def main() -> None:
     user = require_login(ROLE_INSTRUCTOR)
     st.title(TITLE)
     show_flash()
+    # [배정]을 누른 다음 실행에서 꺼낸다. 배정 칸까지 못 가면(읽기 실패·결과 없음) 그냥 버려진다
+    job = st.session_state.pop(_ASSIGN_KEY, None)
     try:
         students = db.list_students(user)
-        all_rows = db.list_cases(user)
-        show_pending_notice(sum(r["status"] == CASE_PENDING_ANSWER for r in all_rows))
-        rows = db.filter_cases(all_rows, **show_filters(students))
+        notice = st.container()  # 정답 대기 안내는 검색 칸 위에 둔다
+        filters = show_filters(students)
+        result = db.list_cases(user, **filters)
+        with notice:
+            show_pending_notice(result["pending_count"])
+        rows = result["rows"]
         if not rows:
             st.info(MSG_EMPTY)
             return
@@ -228,11 +254,11 @@ def main() -> None:
             hide_index=True,
             on_select="rerun",
             selection_mode="multi-row",
-            key="cases_table",
+            key=cases_table_key(filters),
             alt="검색 조건에 맞는 케이스 목록",
         )
         picked = [rows[i] for i in event.selection.rows if i < len(rows)]
-        show_assign(user, students, picked)
+        show_assign(user, students, picked, job)
         if len(picked) == 1:
             show_detail(user, picked[0])
     except (PermissionDenied, InvalidState) as e:

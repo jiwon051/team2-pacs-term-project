@@ -422,24 +422,20 @@ def _match_case(row: dict, keyword: str, date_from, date_to, label, status, stud
     return True
 
 
-def filter_cases(rows: list[dict], keyword: str = "", date_from=None, date_to=None, label=None, status=None,
-                 student_uid=None) -> list[dict]:
-    """list_cases 결과를 검색 조건으로 거른다. Firestore는 읽지 않는다."""
-    return [r for r in rows if _match_case(r, keyword, date_from, date_to, label, status, student_uid)]
-
-
 @db_function
-def list_cases(user, keyword: str = "", date_from=None, date_to=None, label=None, status=None, student_uid=None) -> list[dict]:
-    """케이스 목록을 검색해서 최신 등록순으로 돌려준다."""
+def list_cases(user, keyword: str = "", date_from=None, date_to=None, label=None, status=None,
+               student_uid=None) -> dict:
+    """케이스 목록을 검색해 최신 등록순으로 돌려준다. 전체 중 정답 대기 수도 함께 센다."""
     check_role(user, ROLE_INSTRUCTOR)
     answers = {a["id"]: a for a in _all(ANSWER_KEYS)}
     by_case: dict[str, list[dict]] = {}
     for a in _all(ASSIGNMENTS):
         by_case.setdefault(a.get("case_id"), []).append(a)
     rows = [_case_row(c, answers.get(c["id"]), by_case.get(c["id"], [])) for c in _all(CASES)]
-    rows = filter_cases(rows, keyword, date_from, date_to, label, status, student_uid)
+    pending = sum(r["status"] == CASE_PENDING_ANSWER for r in rows)
+    rows = [r for r in rows if _match_case(r, keyword, date_from, date_to, label, status, student_uid)]
     rows.sort(key=lambda r: (r["registered_at"] is not None, r["registered_at"] or 0), reverse=True)
-    return rows
+    return {"rows": rows, "pending_count": pending}
 
 
 @db_function

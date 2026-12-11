@@ -416,8 +416,10 @@ def test_list_cases_rows_and_order(fake):
     seed_case(fake, "CXR-003", status=CASE_PENDING_ANSWER, registered_at=at(2))
     asg_doc(fake, "CXR-001", STU_A, GRADED)
     asg_doc(fake, "CXR-001", STU_B, CANCELLED)
-    rows = db.list_cases(TEACHER)
+    result = db.list_cases(TEACHER)
+    rows = result["rows"]
     assert [r["id"] for r in rows] == ["CXR-002", "CXR-003", "CXR-001"]
+    assert result["pending_count"] == 1
     r1 = rows[2]
     assert (r1["label"], r1["zones"], r1["assigned_count"], r1["student_uids"]) == ("pneumonia", ["RM"], 1, ["sA"])
     assert rows[1]["label"] is None
@@ -431,7 +433,7 @@ def test_list_cases_filters(fake):
     asg_doc(fake, "CXR-001", STU_A, CANCELLED)
 
     def ids(**kw):
-        return [r["id"] for r in db.list_cases(TEACHER, **kw)]
+        return [r["id"] for r in db.list_cases(TEACHER, **kw)["rows"]]
 
     assert ids(keyword="cxr-00") == ["CXR-002", "CXR-001"]  # 글자 포함, 대소문자 무시
     assert ids(date_from=date(2026, 12, 2), date_to=date(2026, 12, 4)) == ["CXR-002"]
@@ -441,19 +443,19 @@ def test_list_cases_filters(fake):
     assert ids(student_uid="sA") == ["CXR-002"]  # 취소된 배정은 담당 학생에서 빠짐
 
 
-def test_filter_cases_same_as_list_cases(fake):
-    """전체를 한 번 읽고 화면에서 걸러도 결과가 같다."""
+def test_list_cases_pending_count_ignores_filters(fake):
+    """정답 대기 수는 검색 조건과 상관없이 전체에서 센다."""
     seed_case(fake, "CXR-001", registered_at=at(1), label="pneumonia")
     seed_case(fake, "CXR-013", status=CASE_PENDING_ANSWER, registered_at=at(5))
-    rows = db.list_cases(TEACHER)
-    for kw in ({"keyword": "013"}, {"label": "pneumonia"}, {"status": CASE_PENDING_ANSWER}, {}):
-        assert db.filter_cases(rows, **kw) == db.list_cases(TEACHER, **kw)
+    result = db.list_cases(TEACHER, keyword="001")
+    assert [r["id"] for r in result["rows"]] == ["CXR-001"]
+    assert result["pending_count"] == 1
 
 
 def test_list_cases_date_uses_kst(fake):
     """등록일은 한국 날짜로 본다. UTC 12/1 16시는 한국으로 12/2다."""
     seed_case(fake, "CXR-001", registered_at=at(1, 16))
-    assert [r["id"] for r in db.list_cases(TEACHER, date_from=date(2026, 12, 2))] == ["CXR-001"]
+    assert [r["id"] for r in db.list_cases(TEACHER, date_from=date(2026, 12, 2))["rows"]] == ["CXR-001"]
 
 
 def test_list_students(fake):

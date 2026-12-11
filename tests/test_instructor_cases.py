@@ -44,7 +44,10 @@ class FakeData:
 
     def list_cases(self, user, **filters):
         self.list_calls.append(filters)
-        return list(self.cases)
+        keys = ("keyword", "date_from", "date_to", "label", "status", "student_uid")
+        rows = [r for r in self.cases if db._match_case(r, *(filters.get(k) for k in keys))]
+        pending = sum(r["status"] == CASE_PENDING_ANSWER for r in self.cases)
+        return {"rows": rows, "pending_count": pending}
 
     def assign_case(self, user, case_id, uids):
         self.assign_calls.append((case_id, uids))
@@ -82,11 +85,13 @@ def open_page():
 
 def select_cases(app, *rows):
     """케이스 목록 표에서 줄을 고른다."""
-    app.session_state["cases_table"] = {"selection": {"rows": list(rows), "columns": [], "cells": []}}
+    key = f"cases_table_{app.session_state['s06_table_no']}"
+    app.session_state[key] = {"selection": {"rows": list(rows), "columns": [], "cells": []}}
     return app.run()
 
 
 def test_list_and_pending_notice(data):
+    """목록 열과 정답 대기 안내가 나온다."""
     app = open_page()
     assert not app.exception
     assert [t.value for t in app.title] == ["케이스 목록"]
@@ -98,18 +103,21 @@ def test_list_and_pending_notice(data):
 
 
 def test_empty_result(data):
+    """결과가 없으면 안내 문구가 나온다."""
     data.cases = []
     app = open_page()
     assert "조건에 맞는 케이스가 없습니다." in [i.value for i in app.info]
 
 
 def test_filter_answer_none(data):
+    """정답 판단을 정답 없음으로 거른다."""
     app = open_page()
     app.selectbox(key="f_label").select(ANSWER_FILTER_NONE).run()
     assert list(app.dataframe[0].value["케이스 ID"]) == ["CXR-031"]
 
 
 def test_only_pending_button(data):
+    """[정답 대기만 보기]는 상태 검색을 정답 대기로 바꾼다."""
     app = open_page()
     app.button(key="only_pending").click().run()
     assert app.selectbox(key="f_status").value == CASE_PENDING_ANSWER
@@ -117,12 +125,23 @@ def test_only_pending_button(data):
 
 
 def test_list_cases_read_once(data):
-    """검색해도 목록은 한 번만 읽는다."""
+    """검색해도 목록은 실행마다 한 번만 읽는다."""
     app = open_page()
     data.list_calls.clear()
     app.text_input(key="f_keyword").input("007").run()
-    assert data.list_calls == [{}]
+    assert [c["keyword"] for c in data.list_calls] == ["007"]
     assert list(app.dataframe[0].value["케이스 ID"]) == ["CXR-007"]
+    assert "정답 대기 케이스 1건" in [i.value for i in app.info]
+
+
+def test_filter_change_clears_selection(data):
+    """검색 조건을 바꾸면 고른 케이스가 비워진다. 같은 줄 번호의 다른 케이스가 골라지지 않는다."""
+    data.cases = [case("CXR-031", status=CASE_PENDING_ANSWER, label=None), case("CXR-007"), case("CXR-010")]
+    app = select_cases(open_page(), 0)
+    assert [s.value for s in app.subheader] == ["CXR-031"]
+    app.selectbox(key="f_label").select("pneumonia").run()  # 0번 줄이 CXR-007로 바뀜
+    assert not app.subheader
+    assert not app.multiselect
 
 
 def test_assign_skips_pending_case(data):
@@ -139,6 +158,7 @@ def test_assign_skips_pending_case(data):
 
 
 def test_only_pending_picked_has_no_assign(data):
+    """정답 대기만 고르면 배정 칸이 없다."""
     app = select_cases(open_page(), 0)
     assert not app.multiselect
     assert "정답 대기 케이스는 배정할 수 없습니다: CXR-031" in [c.value for c in app.caption]
@@ -159,6 +179,7 @@ def test_assign_button_disabled_while_running(data, monkeypatch):
 
 
 def test_assign_all_already_assigned(data):
+    """모두 이미 배정받았으면 거절 문구가 나온다."""
     app = select_cases(open_page(), 1)
     app.multiselect(key="assign_students").select("sA").run()
     app.button(key="assign").click().run()
@@ -180,7 +201,7 @@ def test_detail_and_cancel(data):
     assert pd.isna(status_table["배정 취소"][1])  # 채점 완료 줄에는 버튼이 없다
     assert list(status_table["모의 데이터"]) == ["", "모의 데이터"]
 
-    app.session_state["cancel_click"] = {"row": 0, "label": "배정 취소"}
+    app.session_state["cancel_click_CXR-007"] = {"row": 0, "label": "배정 취소"}
     app.run()
     assert ("실습생A의 CXR-007 배정을 취소합니다. 취소한 배정은 실습생에게 보이지 않으며, "
             "나중에 다시 배정할 수 있습니다. 취소할까요?") in [m.value for m in app.markdown]
@@ -190,6 +211,7 @@ def test_detail_and_cancel(data):
 
 
 def test_load_failure_shows_message_only(data, monkeypatch):
+    """읽기에 실패하면 공통 문구만 보여 준다."""
     def broken(user, **filters):
         raise RuntimeError("firestore down")
 
@@ -197,3 +219,41 @@ def test_load_failure_shows_message_only(data, monkeypatch):
     app = open_page()
     assert [e.value for e in app.error] == ["데이터를 불러오지 못했습니다. 잠시 후 다시 시도해 주세요."]
     assert not app.dataframe
+
+
+def test_cancel_finds_row_by_assignment_id(data):
+    """[배정 취소]는 클릭한 줄의 배정 ID로 찾는다. 그 사이 배정이 늘어도 다른 학생을 가리키지 않는다."""
+    data.assignments = [{"id": "CXR-007_sA", "student_name": "실습생A", "status": ASSIGNED, "created_at": AT,
+                         "submitted_at": None, "is_mock": False}]
+    app = select_cases(open_page(), 1)
+    data.assignments = [{"id": "CXR-007_sB", "student_name": "실습생B", "status": ASSIGNED, "created_at": AT,
+                         "submitted_at": None, "is_mock": False}] + data.assignments
+    app.session_state["cancel_click_CXR-007"] = {"row": 0, "label": "배정 취소"}
+    app.run()
+    assert any(m.value.startswith("실습생A의 CXR-007 배정을 취소합니다.") for m in app.markdown)
+
+
+def test_assignment_selection_is_per_case(data):
+    """다른 케이스의 배정 현황에서 고른 줄이 이 케이스에 남아 리포트로 넘어가지 않는다."""
+    data.assignments = [{"id": "CXR-031_sB", "student_name": "실습생B", "status": GRADED, "created_at": AT,
+                         "submitted_at": AT, "is_mock": False}]
+    app = select_cases(open_page(), 0)
+    app.session_state["assignment_table_CXR-007"] = {"selection": {"rows": [0], "columns": [], "cells": []}}
+    app.run()
+    assert [t.value for t in app.title] == ["케이스 목록"]
+
+
+def test_assign_job_dropped_when_list_fails(data, monkeypatch):
+    """[배정] 다음 실행에서 목록을 못 읽으면 처리할 배정은 버려지고 나중에 실행되지 않는다."""
+    def broken(user, **filters):
+        raise RuntimeError("down")
+
+    app = open_page()
+    app.session_state["s06_assigning"] = (["CXR-007"], ["sB"])
+    monkeypatch.setattr(db, "list_cases", broken)
+    app.run()
+    monkeypatch.setattr(db, "list_cases", data.list_cases)
+    app = select_cases(app.run(), 1)
+    app.multiselect(key="assign_students").select("sB").run()
+    assert data.assign_calls == []
+    assert not app.button(key="assign").disabled
