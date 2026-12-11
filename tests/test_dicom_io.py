@@ -23,7 +23,13 @@ from pacs.dicom_io import (
     compute_sha256,
     read_dicom,
 )
-from pacs.storage import delete_case_files, save_case_files
+from pacs.storage import (
+    delete_case_files,
+    delete_result_file,
+    load_gray_image,
+    save_case_files,
+    save_result_bytes,
+)
 
 
 def _make_dicom_bytes(
@@ -260,3 +266,32 @@ def test_storage_save_no_overwrite_and_rollback(tmp_path: Path):
 
     assert not (tmp_path / "originals" / "CXR-002.dcm").exists()
     assert not (tmp_path / "views" / "CXR-002.png").exists()
+
+
+def test_delete_result_file_and_missing_ok(tmp_path: Path):
+    """results/ 내 파일을 삭제하고, 없는 파일은 통과하며, results/ 밖 경로는 거절한다."""
+    delete_result_file("results/not_exist.png", base_dir=tmp_path)
+
+    rel_path = save_result_bytes("CXR-001_log1.png", b"dummy", base_dir=tmp_path)
+    assert (tmp_path / rel_path).exists()
+
+    delete_result_file(rel_path, base_dir=tmp_path)
+    assert not (tmp_path / rel_path).exists()
+
+    with pytest.raises(ValueError):
+        delete_result_file("views/a.png", base_dir=tmp_path)
+    with pytest.raises(ValueError):
+        delete_result_file("results/../views/a.png", base_dir=tmp_path)
+
+
+def test_load_gray_image_converts_color_to_2d_uint8(tmp_path: Path):
+    """보기용·결과 PNG(컬러 PNG 포함)를 2차원 uint8 흑백 배열(높이×너비)로 읽는다."""
+    views_dir = tmp_path / "views"
+    views_dir.mkdir(parents=True, exist_ok=True)
+    color_img = Image.fromarray(np.zeros((32, 48, 3), dtype=np.uint8), mode="RGB")
+    color_img.save(views_dir / "color.png")
+
+    arr = load_gray_image("views/color.png", base_dir=tmp_path)
+    assert arr.ndim == 2
+    assert arr.shape == (32, 48)
+    assert arr.dtype == np.uint8
