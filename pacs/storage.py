@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import logging
+import numpy as np
+from PIL import Image
 from pathlib import Path
 
 from pacs.config import ORIGINALS_DIR, PACS_DATA_DIR, RESULTS_DIR, VIEWS_DIR
@@ -108,3 +110,30 @@ def save_result_bytes(
         raise FileExistsError(f"결과 파일이 이미 존재합니다: {rel_path}")
     abs_path.write_bytes(content_bytes)
     return rel_path
+
+
+def load_gray_image(relative_path: str, base_dir: Path | str | None = None) -> np.ndarray:
+    """저장된 보기용/처리 결과 PNG 영상을 2차원 8비트 흑백(uint8) 배열로 읽어 반환한다."""
+    target = resolve_path(relative_path, base_dir=base_dir)
+    with Image.open(target) as img:
+        gray = img.convert("L")
+        return np.array(gray, dtype=np.uint8)
+
+
+def delete_result_file(relative_path: str, base_dir: Path | str | None = None) -> None:
+    """DB 저장 실패 시 방금 저장한 results/ 처리 결과 파일을 삭제해 롤백한다."""
+    root = get_data_root(base_dir)
+    rel = Path(relative_path)
+    if not rel.parts or rel.parts[0] != RESULTS_DIR:
+        rel = Path(RESULTS_DIR) / rel
+
+    results_root = (root / RESULTS_DIR).resolve()
+    target = (root / rel).resolve()
+    if results_root not in target.parents:
+        raise ValueError(f"results/ 폴더 밖의 파일은 삭제할 수 없습니다: {relative_path}")
+
+    try:
+        target.unlink(missing_ok=True)
+    except Exception as exc:
+        logger.error("storage.delete_result_file failed path=%s err=%s", target, exc)
+        
