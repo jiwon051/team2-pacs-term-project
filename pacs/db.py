@@ -26,6 +26,7 @@ from google.cloud.firestore_v1.base_query import FieldFilter
 from pacs.ai_model import apply_threshold
 from pacs.config import (
     AI_DONE,
+    ANSWER_FILTER_NONE,
     ASSIGNED,
     CANCELLED,
     CASE_PENDING_ANSWER,
@@ -376,10 +377,6 @@ def load_results(user) -> dict[str, list[dict]]:
 
 # === B 구역 === 케이스 목록·배정·배정 취소·재배정, 제출 트랜잭션(submit_attempt)·정답 잠금, 판독 리포트 조회
 
-# 정답 판단 검색에서 "정답 없음"을 고를 때 쓰는 값
-ANSWER_NONE = "none"
-
-
 def _active(assignment: dict) -> bool:
     """취소되지 않은 배정이면 True."""
     return assignment.get("status") != CANCELLED
@@ -414,9 +411,9 @@ def _match_case(row: dict, keyword: str, date_from, date_to, label, status, stud
         return False
     if date_to and (day is None or day > date_to):
         return False
-    if label == ANSWER_NONE and row["label"] is not None:
+    if label == ANSWER_FILTER_NONE and row["label"] is not None:
         return False
-    if label and label != ANSWER_NONE and row["label"] != label:
+    if label and label != ANSWER_FILTER_NONE and row["label"] != label:
         return False
     if status and row["status"] != status:
         return False
@@ -426,17 +423,19 @@ def _match_case(row: dict, keyword: str, date_from, date_to, label, status, stud
 
 
 @db_function
-def list_cases(user, keyword: str = "", date_from=None, date_to=None, label=None, status=None, student_uid=None) -> list[dict]:
-    """케이스 목록을 검색해서 최신 등록순으로 돌려준다."""
+def list_cases(user, keyword: str = "", date_from=None, date_to=None, label=None, status=None,
+               student_uid=None) -> dict:
+    """케이스 목록을 검색해 최신 등록순으로 돌려준다. 전체 중 정답 대기 수도 함께 센다."""
     check_role(user, ROLE_INSTRUCTOR)
     answers = {a["id"]: a for a in _all(ANSWER_KEYS)}
     by_case: dict[str, list[dict]] = {}
     for a in _all(ASSIGNMENTS):
         by_case.setdefault(a.get("case_id"), []).append(a)
     rows = [_case_row(c, answers.get(c["id"]), by_case.get(c["id"], [])) for c in _all(CASES)]
+    pending = sum(r["status"] == CASE_PENDING_ANSWER for r in rows)
     rows = [r for r in rows if _match_case(r, keyword, date_from, date_to, label, status, student_uid)]
     rows.sort(key=lambda r: (r["registered_at"] is not None, r["registered_at"] or 0), reverse=True)
-    return rows
+    return {"rows": rows, "pending_count": pending}
 
 
 @db_function
