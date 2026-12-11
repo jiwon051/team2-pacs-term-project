@@ -11,7 +11,7 @@ from urllib.parse import urlparse
 import streamlit as st
 
 from pacs import ai_model, auth, db
-from pacs.config import ROLE_INSTRUCTOR, ROLE_NAMES, ROLE_STUDENT
+from pacs.config import HOME_PAGES, ROLE_INSTRUCTOR, ROLE_NAMES, ROLE_STUDENT
 from pacs.status import MSG_NOT_LOGGED_IN
 from ui.common import take_login_notice
 
@@ -40,12 +40,6 @@ PAGES = [
     ("pages/instructor_results.py", "결과 표", (ROLE_INSTRUCTOR,), True),
     ("pages/report.py", "판독 리포트", (ROLE_STUDENT, ROLE_INSTRUCTOR), False),
 ]
-
-# 로그인 뒤 첫 화면
-HOME_PAGES = {
-    ROLE_STUDENT: "pages/student_worklist.py",
-    ROLE_INSTRUCTOR: "pages/instructor_cases.py",
-}
 
 
 def setup_logging() -> None:
