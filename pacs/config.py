@@ -18,6 +18,7 @@ load_dotenv()
 PACS_DATA_DIR = Path(os.getenv("PACS_DATA_DIR", ""))
 FIREBASE_CREDENTIALS = os.getenv("FIREBASE_CREDENTIALS", "")
 FIREBASE_WEB_API_KEY = os.getenv("FIREBASE_WEB_API_KEY", "")
+TEST_PASSWORD = os.getenv("TEST_PASSWORD", "")  # 테스트 계정 공통 비밀번호. 시드가 계정을 만들 때 쓴다 (프로젝트 규칙서 6장)
 
 # 로그인 (Firebase Auth REST API)
 FIREBASE_SIGN_IN_URL = "https://identitytoolkit.googleapis.com/v1/accounts:signInWithPassword"
@@ -183,6 +184,24 @@ CSV_X = "x"
 CSV_Y = "y"
 CSV_W = "width"
 CSV_H = "height"
+
+# 시연 데이터 구성 (데이터 명세서 11장)
+SEED_PENDING_PER_LABEL = 1  # 정답 대기: 폐렴 의심 1 · 정상 1 (등록만 하고 정답은 비워 둔다)
+SEED_UPLOAD_PER_LABEL = 1   # 시연 중 업로드: 폐렴 의심 1 · 정상 1 (시드로 등록하지 않는다)
+SEED_READY_COUNT = 26       # 접수: 시드가 RSNA 라벨로 정답을 넣는다
+SEED_FEEDBACK_PER_STUDENT = 10  # 실습생마다 모의 판독 리포트 중 피드백 완료
+SEED_GRADED_PER_STUDENT = 10    # 실습생마다 모의 판독 리포트 중 채점 완료
+SEED_ASSIGNED_PER_STUDENT = 3   # 실습생마다 배정만 한 케이스
+SEED_IN_REVIEW_PER_STUDENT = 1  # 실습생마다 판독 중(임시 저장 있음) 케이스. 남은 케이스는 배정하지 않는다
+# 테스트 계정 (지도자 1, 실습생 3). 비밀번호는 TEST_PASSWORD
+SEED_INSTRUCTOR = {"email": "instructor1@team2pacs.test", "name": "지도자1"}
+SEED_STUDENTS = (
+    {"email": "student-a@team2pacs.test", "name": "실습생A"},
+    {"email": "student-b@team2pacs.test", "name": "실습생B"},
+    {"email": "student-c@team2pacs.test", "name": "실습생C"},
+)
+SEED_MOCK_ACCURACY = (0.85, 0.70, 0.55)  # 실습생 순서대로 모의 답안이 판단·구역 모두 맞을 확률
+SEED_RANDOM_SEED = 2026  # 모의 답안 난수 시작값. 다시 돌려도 같은 답안이 나오게 고정
 
 # ---------------------------------------------------------------------------
 # 시간 (화면 표시는 한국 시간)
