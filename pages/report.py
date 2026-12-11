@@ -12,6 +12,7 @@ from pacs import db, storage
 from pacs.config import (
     ALGORITHM_NAMES,
     FEEDBACK_DONE,
+    HOME_PAGES,
     LABEL_NAMES,
     ROLE_INSTRUCTOR,
     ROLE_STUDENT,
@@ -23,7 +24,6 @@ from pacs.status import MSG_LOAD_FAILED, MSG_NOT_FOUND, InvalidState, Permission
 from ui.common import format_time, require_login
 
 APP_DIR = Path(__file__).resolve().parent.parent
-HOME_PAGES = {ROLE_STUDENT: "pages/student_worklist.py", ROLE_INSTRUCTOR: "pages/instructor_cases.py"}
 
 # 화면 문구 (06 10장)
 TITLE = "판독 리포트 · {case_id} · {student}"
