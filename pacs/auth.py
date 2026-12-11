@@ -127,6 +127,22 @@ def login(email: str, password: str, get_user: Callable[[str], Optional[dict]]) 
     }
 
 
+def create_account(email: str, password: str, name: str) -> str:
+    """시연 계정을 Firebase Auth에 만들고 uid를 돌려준다. 같은 이메일 계정이 있으면 비밀번호·이름을 맞추고 그 uid를 쓴다 (R-26)."""
+    app = _firebase_app()
+    try:
+        uid = fb_auth.get_user_by_email(email, app=app).uid
+    except fb_auth.UserNotFoundError:
+        uid = None
+    if uid is not None:
+        fb_auth.update_user(uid, password=password, display_name=name, disabled=False, app=app)
+        logger.info("auth.create_account uid=%s 기존 계정 사용", uid)
+        return uid
+    uid = fb_auth.create_user(email=email, password=password, display_name=name, app=app).uid
+    logger.info("auth.create_account uid=%s 계정 생성", uid)
+    return uid
+
+
 def save_login(state: MutableMapping, user: dict) -> None:
     """로그인한 사용자 정보를 세션에 저장한다."""
     state[_SESSION_KEY] = user

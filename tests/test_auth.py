@@ -175,3 +175,52 @@ def test_logout_clears_other_session_values():
 
 def test_not_logged_in():
     assert auth.current_user({}) is None
+
+
+# 시연 계정 만들기 (R-26)
+class FakeAuthUser:
+    """firebase-admin 사용자 기록 흉내 (uid 만 씀)."""
+
+    def __init__(self, uid):
+        """uid 를 담는다."""
+        self.uid = uid
+
+
+@pytest.fixture
+def accounts(monkeypatch):
+    """가짜 Firebase Auth 계정 목록. 이메일 → uid."""
+    store = {"old@test.com": "uid_old"}
+
+    def get_by_email(email, app=None):
+        if email not in store:
+            raise fb_auth.UserNotFoundError("없음")
+        return FakeAuthUser(store[email])
+
+    def create_user(email, password, display_name, app=None):
+        store[email] = f"uid_{len(store)}"
+        return FakeAuthUser(store[email])
+
+    def update_user(uid, password=None, display_name=None, disabled=None, app=None):
+        updated.append((uid, password, display_name, disabled))
+
+    updated = []
+    monkeypatch.setattr(auth, "_firebase_app", lambda: None)
+    monkeypatch.setattr(auth.fb_auth, "get_user_by_email", get_by_email)
+    monkeypatch.setattr(auth.fb_auth, "create_user", create_user)
+    monkeypatch.setattr(auth.fb_auth, "update_user", update_user)
+    return {"store": store, "updated": updated}
+
+
+def test_create_account_new(accounts):
+    """새 이메일이면 계정을 만들고 새 uid를 돌려준다."""
+    uid = auth.create_account("new@test.com", "pw1234", "실습생A")
+    assert uid == accounts["store"]["new@test.com"]
+    assert uid != "uid_old"
+    assert accounts["updated"] == []
+
+
+def test_create_account_existing_reuses_uid_and_resets_password(accounts):
+    """같은 이메일 계정이 있으면 새로 만들지 않고, 비밀번호·이름을 맞추고 사용 가능으로 바꾼 뒤 그 uid를 쓴다."""
+    assert auth.create_account("old@test.com", "pw1234", "지도자1") == "uid_old"
+    assert len(accounts["store"]) == 1
+    assert accounts["updated"] == [("uid_old", "pw1234", "지도자1", False)]
