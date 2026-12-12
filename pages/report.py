@@ -20,7 +20,7 @@ from pacs.config import (
     STATUS_NAMES,
 )
 from pacs.report import NO_VALUE, compare_rows, score_text, zone_names
-from pacs.status import MSG_LOAD_FAILED, MSG_NOT_FOUND, InvalidState, PermissionDenied
+from pacs.status import MSG_EMPTY_COMMENT, MSG_LOAD_FAILED, MSG_NOT_FOUND, InvalidState, PermissionDenied
 from ui.common import format_time, require_login
 
 APP_DIR = Path(__file__).resolve().parent.parent
@@ -29,6 +29,7 @@ APP_DIR = Path(__file__).resolve().parent.parent
 TITLE = "판독 리포트 · {case_id} · {student}"
 MOCK_LABEL = "모의 데이터"
 MSG_NO_FEEDBACK = "아직 피드백 코멘트가 없습니다."
+MSG_FEEDBACK_SAVED = "피드백 코멘트를 저장했습니다."
 
 logger = logging.getLogger(__name__)
 
@@ -128,17 +129,72 @@ def show_details(report: dict) -> None:
                     "해설": answer.get("explanation") or NO_VALUE}, "정답과 해설")
 
 
-def show_feedback(report: dict) -> None:
-    """피드백 코멘트."""
+def show_feedback(report: dict, user: dict | None = None) -> None:
+    """피드백 코멘트 (역할별: 실습생은 최신 코멘트만, 지도자는 입력·수정·수정 이력까지 표시)."""
     with st.container(border=True):
         card_title("chat", "피드백 코멘트")
         feedback = report["feedback"]
-        if report["assignment"].get("status") != FEEDBACK_DONE or not feedback:
-            st.info(MSG_NO_FEEDBACK)
+        status = report["assignment"].get("status")
+        is_instructor = bool(user and user.get("role") == ROLE_INSTRUCTOR)
+
+        if not is_instructor:
+            if status != FEEDBACK_DONE or not feedback:
+                st.info(MSG_NO_FEEDBACK)
+                return
+            with st.chat_message("instructor", avatar=":material/school:"):
+                st.write(feedback.get("comment", ""))
+                st.caption(f"{report['feedback_author']} · {format_time(feedback.get('created_at'))}")
             return
-        with st.chat_message("instructor", avatar=":material/school:"):
-            st.write(feedback.get("comment", ""))
-            st.caption(f"{report['feedback_author']} · {format_time(feedback.get('created_at'))}")
+
+        assignment_id = report["assignment"]["id"]
+        notice_key = f"s04_feedback_saved_{assignment_id}"
+        busy_key = f"s04_feedback_busy_{assignment_id}"
+        if st.session_state.pop(notice_key, False):
+            st.success(MSG_FEEDBACK_SAVED)
+
+        if status == FEEDBACK_DONE and feedback:
+            with st.chat_message("instructor", avatar=":material/school:"):
+                st.write(feedback.get("comment", ""))
+                st.caption(f"{report['feedback_author']} · {format_time(feedback.get('created_at'))}")
+
+        default_comment = feedback.get("comment", "") if (status == FEEDBACK_DONE and feedback) else ""
+        label = "피드백 코멘트 수정" if status == FEEDBACK_DONE else "피드백 코멘트 입력"
+        comment_text = st.text_area(
+            label,
+            value=default_comment,
+            key=f"s04_comment_input_{assignment_id}",
+            placeholder="실습생에게 전달할 피드백 코멘트를 입력하세요.",
+        )
+
+        if st.button(
+            "코멘트 저장",
+            type="primary",
+            disabled=st.session_state.get(busy_key, False),
+            key=f"s04_save_feedback_{assignment_id}",
+        ):
+            if not comment_text or not comment_text.strip():
+                st.error(MSG_EMPTY_COMMENT)
+            else:
+                st.session_state[busy_key] = True
+                try:
+                    db.save_feedback(user, assignment_id, comment_text)
+                    st.session_state[notice_key] = True
+                    st.rerun()
+                except (PermissionDenied, InvalidState) as e:
+                    st.error(e.message)
+                except ValueError as e:
+                    st.error(str(e))
+                except Exception as e:
+                    logger.error("report.save_feedback assignment=%s %s(%s)", assignment_id, type(e).__name__, e)
+                    st.error(MSG_LOAD_FAILED)
+                finally:
+                    st.session_state[busy_key] = False
+
+        history = (feedback or {}).get("history") or []
+        if history:
+            with st.expander(f"수정 이력 ({len(history)}건)"):
+                for item in reversed(history):
+                    st.markdown(f"- **{format_time(item.get('at'))}** — {item.get('comment', '')}")
 
 
 def main() -> None:
@@ -174,7 +230,7 @@ def main() -> None:
         show_compare(report)
         show_score(report["attempt"]["score"])
     show_details(report)
-    show_feedback(report)
+    show_feedback(report, user)
 
 
 main()
