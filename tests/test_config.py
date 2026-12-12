@@ -1,6 +1,35 @@
 """config.py 상수가 데이터 명세서의 코드 값과 같은지 확인한다."""
 
+import ast
+from pathlib import Path
+
 from pacs import config
+
+APP_FILE = Path(__file__).resolve().parent.parent / "app.py"
+
+
+def _app_page_paths() -> set[str]:
+    """app.py 의 PAGES 목록에 적힌 화면 파일 경로를 읽는다 (app.py 를 실행하지 않고 글자로만 읽음)."""
+    tree = ast.parse(APP_FILE.read_text(encoding="utf-8"))
+    for node in tree.body:
+        if isinstance(node, ast.Assign) and any(getattr(t, "id", None) == "PAGES" for t in node.targets):
+            return {entry.elts[0].value for entry in node.value.elts}
+    raise AssertionError("app.py 에 PAGES 목록이 없습니다")
+
+
+def test_page_constants_are_registered_pages():
+    """화면 이동에 쓰는 경로 상수가 app.py 에 등록된 화면 파일과 같은지 확인한다 (틀리면 이동이 조용히 실패)."""
+    pages = _app_page_paths()
+    assert config.REVIEW_PAGE in pages
+    assert config.REPORT_PAGE in pages
+    assert config.ANSWER_PAGE == "pages/instructor_answer.py"
+    assert config.ANSWER_PAGE in pages
+    # 로그인 뒤 첫 화면은 실습생 S-02, 지도자 S-06 (화면 명세서 2장)
+    assert config.HOME_PAGES == {
+        config.ROLE_STUDENT: "pages/student_worklist.py",
+        config.ROLE_INSTRUCTOR: "pages/instructor_cases.py",
+    }
+    assert set(config.HOME_PAGES.values()) <= pages
 
 
 def test_zone_order():
@@ -55,3 +84,8 @@ def test_threshold_candidates_match_rule():
     """임계값 실험 비교 값이 계산·처리 규칙 12.1과 같고, 추론 하한 이상인지 확인한다."""
     assert config.THRESHOLD_CANDIDATES == (0.1, 0.2, 0.3, 0.4, 0.5)
     assert min(config.THRESHOLD_CANDIDATES) >= config.AI_MIN_CONF
+
+
+def test_results_cache_ttl_is_short():
+    """결과 표 캐시 시간이 짧게(1분) 잡혀 있는지 확인한다 (N-08)."""
+    assert config.RESULTS_CACHE_TTL == 60

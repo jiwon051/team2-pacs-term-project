@@ -124,7 +124,8 @@ def apply_otsu(image: np.ndarray, blur: int) -> np.ndarray:
 # ---------------------------------------------------------------------------
 def apply_canny(image: np.ndarray, low: int, high: int, sigma: float) -> np.ndarray:
     """sigma > 0이면 가우시안 블러 뒤 Canny 에지를 검출한다. 결과는 0 또는 255."""
-    raise NotImplementedError("Canny 함수는 C가 채운다")
+    src = cv2.GaussianBlur(image, (0, 0), float(sigma)) if sigma > 0 else image
+    return cv2.Canny(src, int(low), int(high))
 
 
 # 알고리즘 코드 → 처리 함수 (파라미터 키 = 함수 인자 이름)

@@ -5,6 +5,7 @@ import pytest
 
 from pacs import config
 from pacs.processing import (
+    apply_canny,
     apply_clahe,
     apply_median,
     apply_otsu,
@@ -298,3 +299,52 @@ def test_used_processing_does_not_change_input():
     params["kernel"] = 7
     assert used == [CLAHE_2] and result[-1]["params"] == {"kernel": 5}
 
+
+# ---------------------------------------------------------------------------
+# === C 담당: Canny ===
+# ---------------------------------------------------------------------------
+def _canny_step_image():
+    """왼쪽 절반은 어둡게(50), 오른쪽 절반은 밝게(200) 채운 8비트 흑백 영상을 만든다."""
+    image = np.full((40, 40), 50, dtype=np.uint8)
+    image[:, 20:] = 200
+    return image
+
+
+@pytest.mark.parametrize("sigma", [0.0, 1.0, 2.0])
+def test_canny_same_shape_and_binary(sigma):
+    """sigma 0·1.0·2.0 모두 결과가 입력과 같은 크기의 uint8이고 값은 0 또는 255뿐이다."""
+    image = np.random.default_rng(7).integers(0, 256, (40, 30), dtype=np.uint8)
+    result = apply_canny(image, 50, 150, sigma)
+    assert result.shape == image.shape
+    assert result.dtype == np.uint8
+    assert set(np.unique(result)) <= {0, 255}
+
+
+def test_canny_detects_step_edge():
+    """밝기가 크게 바뀌는 경계선에서 에지(255)를 찾고, 평평한 영역은 0이다."""
+    result = apply_canny(_canny_step_image(), 50, 150, 0.0)
+    assert np.any(result[:, 18:22] == 255)
+    assert np.all(result[:, :10] == 0)
+    assert np.all(result[:, 30:] == 0)
+
+
+def test_canny_sigma_changes_result():
+    """같은 영상에 sigma만 바꾸면 결과가 달라진다."""
+    image = _canny_step_image()
+    image[10, 5] = 255
+    assert not np.array_equal(apply_canny(image, 50, 150, 0.0), apply_canny(image, 50, 150, 2.0))
+
+
+def test_canny_keeps_input():
+    """처리 뒤에도 입력 영상은 바뀌지 않는다."""
+    image = _canny_step_image()
+    before = image.copy()
+    apply_canny(image, 50, 150, 1.0)
+    assert np.array_equal(image, before)
+
+
+def test_canny_through_apply_processing():
+    """apply_processing으로 불러도 apply_canny와 같은 결과가 나온다."""
+    image = np.random.default_rng(8).integers(0, 256, (40, 30), dtype=np.uint8)
+    result = apply_processing(image, config.ALGO_CANNY, {"low": 50, "high": 150, "sigma": 1.0})
+    assert np.array_equal(result, apply_canny(image, 50, 150, 1.0))

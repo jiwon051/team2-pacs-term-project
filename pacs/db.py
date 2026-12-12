@@ -26,6 +26,7 @@ from google.cloud.firestore_v1.base_query import FieldFilter
 from pacs.ai_model import apply_threshold
 from pacs.config import (
     AI_DONE,
+    ANSWER_FILTER_NONE,
     ASSIGNED,
     CANCELLED,
     CASE_PENDING_ANSWER,
@@ -361,11 +362,51 @@ def list_my_worklist(user) -> dict[str, list[dict]]:
     return {tab: _sort_newest(rows, _WORKLIST_SORT_KEYS[tab]) for tab, rows in tabs.items()}
 
 
+# 결과 표(S-11) 계산에 쓰는 필드만 남긴다 (캐시에 해설·ROI 같은 큰 값을 담지 않게)
+_RESULTS_FIELDS = {
+    "students": ("id", "name"),
+    "assignments": ("id", "case_id", "student_uid", "status"),
+    "attempts": ("id", "assignment_id", "case_id", "student_uid", "attempt_no", "score", "is_mock"),
+    "answers": ("id", "label"),
+}
+
+
+@db_function
+def load_results(user) -> dict[str, list[dict]]:
+    """결과 표용으로 실습생·배정·판독 리포트·정답을 읽어 돌려준다. 지도자만 볼 수 있다 (R-23, 03 7장)."""
+    check_role(user, ROLE_INSTRUCTOR)
+    data = {
+        "students": _query(USERS, "role", ROLE_STUDENT),
+        "assignments": _all(ASSIGNMENTS),
+        "attempts": _all(ATTEMPTS),
+        "answers": _all(ANSWER_KEYS),
+    }
+    return {name: [{k: d.get(k) for k in _RESULTS_FIELDS[name]} for d in docs] for name, docs in data.items()}
+
+
+# 내 판독 기록(S-05) 한 줄에 쓰는 판독 리포트 필드
+_HISTORY_FIELDS = ("id", "assignment_id", "case_id", "attempt_no", "label", "score", "submitted_at", "is_mock")
+
+
+@db_function
+def list_my_attempts(user) -> list[dict]:
+    """실습생 본인이 제출한 판독 리포트를 배정 상태와 함께 제출 시각 최신순으로 돌려준다 (R-16, S-05). 다른 학생 것은 읽지 않는다."""
+    check_role(user, ROLE_STUDENT)
+    uid = user["uid"]
+    statuses = {a["id"]: a.get("status") for a in _query(ASSIGNMENTS, "student_uid", uid)}
+    rows = []
+    for t in _query(ATTEMPTS, "student_uid", uid):
+        status = statuses.get(t.get("assignment_id"))
+        # 배정이 없거나 취소된 리포트는 빼서 결과 표(S-11)와 같은 기준으로 센다 (03 13장, 05 6.1)
+        if status is None or status == CANCELLED:
+            continue
+        row = {k: t.get(k) for k in _HISTORY_FIELDS}
+        row["status"] = status
+        rows.append(row)
+    return _sort_newest(rows, "submitted_at")  # 화면 명세서 7.5: 제출 시각 최신순
+
+
 # === B 구역 === 케이스 목록·배정·배정 취소·재배정, 제출 트랜잭션(submit_attempt)·정답 잠금, 판독 리포트 조회
-
-# 정답 판단 검색에서 "정답 없음"을 고를 때 쓰는 값
-ANSWER_NONE = "none"
-
 
 def _active(assignment: dict) -> bool:
     """취소되지 않은 배정이면 True."""
@@ -401,9 +442,9 @@ def _match_case(row: dict, keyword: str, date_from, date_to, label, status, stud
         return False
     if date_to and (day is None or day > date_to):
         return False
-    if label == ANSWER_NONE and row["label"] is not None:
+    if label == ANSWER_FILTER_NONE and row["label"] is not None:
         return False
-    if label and label != ANSWER_NONE and row["label"] != label:
+    if label and label != ANSWER_FILTER_NONE and row["label"] != label:
         return False
     if status and row["status"] != status:
         return False
@@ -413,17 +454,19 @@ def _match_case(row: dict, keyword: str, date_from, date_to, label, status, stud
 
 
 @db_function
-def list_cases(user, keyword: str = "", date_from=None, date_to=None, label=None, status=None, student_uid=None) -> list[dict]:
-    """케이스 목록을 검색해서 최신 등록순으로 돌려준다."""
+def list_cases(user, keyword: str = "", date_from=None, date_to=None, label=None, status=None,
+               student_uid=None) -> dict:
+    """케이스 목록을 검색해 최신 등록순으로 돌려준다. 전체 중 정답 대기 수도 함께 센다."""
     check_role(user, ROLE_INSTRUCTOR)
     answers = {a["id"]: a for a in _all(ANSWER_KEYS)}
     by_case: dict[str, list[dict]] = {}
     for a in _all(ASSIGNMENTS):
         by_case.setdefault(a.get("case_id"), []).append(a)
     rows = [_case_row(c, answers.get(c["id"]), by_case.get(c["id"], [])) for c in _all(CASES)]
+    pending = sum(r["status"] == CASE_PENDING_ANSWER for r in rows)
     rows = [r for r in rows if _match_case(r, keyword, date_from, date_to, label, status, student_uid)]
     rows.sort(key=lambda r: (r["registered_at"] is not None, r["registered_at"] or 0), reverse=True)
-    return rows
+    return {"rows": rows, "pending_count": pending}
 
 
 @db_function
@@ -545,6 +588,46 @@ def submit_attempt(user, assignment_id: str, view_image) -> str:
         return attempt_ref.id
 
     return run_transaction(work)
+
+
+def _without_history(doc: Optional[dict]) -> Optional[dict]:
+    """history를 뺀 사본."""
+    if doc is None:
+        return None
+    return {k: v for k, v in doc.items() if k != "history"}
+
+
+@db_function
+def get_report(user, assignment_id: str) -> dict:
+    """판독 리포트에 필요한 문서를 읽는다."""
+    check_role(user, ROLE_INSTRUCTOR, ROLE_STUDENT)
+    assignment = _get(ASSIGNMENTS, assignment_id)
+    if assignment is None:
+        raise InvalidState(MSG_NOT_FOUND)
+    check_view_answer(user, assignment)
+    attempts = _query(ATTEMPTS, "assignment_id", assignment_id)
+    if not attempts:
+        raise InvalidState(MSG_NOT_FOUND)
+    attempt = max(attempts, key=lambda a: a.get("attempt_no", 0))
+
+    case_id = assignment["case_id"]
+    student = _get(USERS, assignment.get("student_uid")) or {}
+    answer = _get(ANSWER_KEYS, case_id)
+    ai = _get(AI_RESULTS, case_id)
+    feedback = _get(FEEDBACK, assignment_id)
+    author = _get(USERS, feedback.get("author")) if feedback else None
+    if user["role"] == ROLE_STUDENT:
+        answer, ai, feedback = _without_history(answer), _without_history(ai), _without_history(feedback)
+    return {
+        "assignment": assignment,
+        "attempt": attempt,
+        "case": _get(CASES, case_id) or {"id": case_id},
+        "student_name": student.get("name", ""),
+        "answer": answer,
+        "ai": ai,
+        "feedback": feedback,
+        "feedback_author": (author or {}).get("name", ""),
+    }
 
 
 # === C 구역 === 케이스 등록·번호표(meta/counters), 정답 확정·수정(answer_keys), 피드백 코멘트(feedback), 피드백 대기·완료 업무
