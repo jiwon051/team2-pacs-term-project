@@ -7,7 +7,15 @@ import numpy as np
 import pytest
 
 from experiments import run_all
-from pacs.config import ALGO_CLAHE, ALGO_MEDIAN, LABEL_NORMAL, LABEL_PNEUMONIA, PROCESSING_PARAMS
+from pacs.config import (
+    ALGO_CANNY,
+    ALGO_CLAHE,
+    ALGO_MEDIAN,
+    EXPERIMENT_CANNY_PARAMS,
+    LABEL_NORMAL,
+    LABEL_PNEUMONIA,
+    PROCESSING_PARAMS,
+)
 
 LESION = {"x": 4, "y": 20, "w": 10, "h": 10}
 OTHER = {"x": 50, "y": 20, "w": 10, "h": 10}
@@ -202,4 +210,70 @@ def test_run_saves_median_csv_and_grid(tmp_path, monkeypatch):
         rows = list(csv.DictReader(f))
     assert len(rows) == 2 + 2 * 3 and rows[1]["판단"] == "정상"
     grid = cv2.imread(str(tmp_path / "median_grid.png"))
+    assert grid.shape[:2] == (2 * run_all.GRID_CELL, 4 * run_all.GRID_CELL)
+
+
+# --- Canny (C) ---
+def test_canny_combos_nine_combinations():
+    """EXPERIMENT_CANNY_PARAMS 의 (low, high) 3쌍 × sigma 3개 = 9조합을 만든다."""
+    combos = run_all.canny_combos()
+    assert len(combos) == 9
+    assert combos[0] == {"low": 25, "high": 75, "sigma": 0.0}
+    assert combos[-1] == {"low": 100, "high": 200, "sigma": 2.0}
+
+
+def test_canny_rows_baseline_first_and_zero_other_density():
+    """기준선 줄이 맨 앞(반대편 에지 밀도 0이면 "—"), 그 뒤로 9조합 줄이 붙는다."""
+    rows = run_all.canny_rows([_case()])
+    assert len(rows) == 1 + 9
+    assert list(rows[0]) == [
+        "케이스 ID",
+        "판단",
+        "파라미터",
+        "CNR",
+        "영상 전체 에지 픽셀 비율",
+        "음영 ROI 에지 밀도 ÷ 반대편 ROI 에지 밀도",
+    ]
+    assert rows[0]["파라미터"] == "원본"
+    assert rows[0]["CNR"] == 3.0
+    assert rows[0]["영상 전체 에지 픽셀 비율"] == 0.0
+    assert rows[0]["음영 ROI 에지 밀도 ÷ 반대편 ROI 에지 밀도"] == "—"
+    assert rows[1]["파라미터"] == "low=25, high=75, sigma=0.0"
+
+
+def test_canny_row_matches_app_functions():
+    """Canny 줄의 값은 앱과 같은 apply_processing 과 보조 지표 규칙(05 7.3)으로 계산한 값이다."""
+    image = np.random.default_rng(7).integers(0, 256, (64, 64), dtype=np.uint8)
+    row = run_all.canny_rows([_case(image)])[1 + 4]  # (50, 150) × sigma 1.0 (다섯 번째 조합)
+    params = {"low": 50, "high": 150, "sigma": 1.0}
+    result = run_all.apply_processing(image, ALGO_CANNY, params)
+
+    expected_total = run_all.round_to(float(np.mean(result == 255)), "0.0001")
+    lesion_edge = float(np.mean(result[LESION["y"]:LESION["y"] + LESION["h"], LESION["x"]:LESION["x"] + LESION["w"]] == 255))
+    other_edge = float(np.mean(result[OTHER["y"]:OTHER["y"] + OTHER["h"], OTHER["x"]:OTHER["x"] + OTHER["w"]] == 255))
+    expected_ratio = None if other_edge == 0 else run_all.round_to(lesion_edge / other_edge, "0.01")
+
+    assert row["파라미터"] == "low=50, high=150, sigma=1.0"
+    assert row["CNR"] == run_all.show(run_all.cnr(result, LESION, OTHER))
+    assert row["영상 전체 에지 픽셀 비율"] == expected_total
+    assert row["음영 ROI 에지 밀도 ÷ 반대편 ROI 에지 밀도"] == run_all.show(expected_ratio)
+
+
+def test_canny_grid_params_three_thresholds_with_default_sigma():
+    """대표 파라미터는 (low, high) 3쌍과 sigma 기본값(1.0)이다 (05 7.3)."""
+    sigma = PROCESSING_PARAMS[ALGO_CANNY]["sigma"]["default"]
+    assert run_all.canny_grid_params() == [
+        {"low": low, "high": high, "sigma": sigma} for low, high in EXPERIMENT_CANNY_PARAMS["thresholds"]
+    ]
+
+
+def test_run_saves_canny_csv_and_grid(tmp_path, monkeypatch):
+    """Canny 칸은 canny.csv (기준선 + 영상 × 9줄) 와 2행 × (원본 + 대표 3) 그리드를 저장한다."""
+    monkeypatch.setattr(run_all, "EXPERIMENTS", {ALGO_CANNY: run_all.EXPERIMENTS[ALGO_CANNY]})
+    cases = [_case(), {**_case(), "case_id": "CXR-010", "label": LABEL_NORMAL}]
+    assert run_all.run(cases, tmp_path) == ["canny.csv", "canny_grid.png"]
+    with open(tmp_path / "canny.csv", encoding="utf-8-sig", newline="") as f:
+        rows = list(csv.DictReader(f))
+    assert len(rows) == 2 + 2 * 9 and rows[1]["판단"] == "정상"
+    grid = cv2.imread(str(tmp_path / "canny_grid.png"))
     assert grid.shape[:2] == (2 * run_all.GRID_CELL, 4 * run_all.GRID_CELL)

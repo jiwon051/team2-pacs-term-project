@@ -33,6 +33,7 @@ from pacs.config import (  # noqa: E402
     ALGO_MEDIAN,
     ALGO_OTSU,
     ALGORITHM_NAMES,
+    EXPERIMENT_CANNY_PARAMS,
     EXPERIMENT_SOBEL_KSIZE,
     LABEL_NAMES,
     LABEL_PNEUMONIA,
@@ -265,6 +266,45 @@ def median_grid_params() -> list[dict]:
 
 
 # ---------------------------------------------------------------------------
+# Canny (C)
+# ---------------------------------------------------------------------------
+def canny_combos() -> list[dict]:
+    """EXPERIMENT_CANNY_PARAMS 의 (low, high) × sigma 9조합을 만든다."""
+    return [
+        {"low": low, "high": high, "sigma": sigma}
+        for low, high in EXPERIMENT_CANNY_PARAMS["thresholds"]
+        for sigma in EXPERIMENT_CANNY_PARAMS["sigmas"]
+    ]
+
+
+def canny_rows(cases: list[dict]) -> list[dict]:
+    """Canny (low, high) × sigma 조합마다 CNR, 영상 전체 에지 픽셀 비율, 음영/반대편 ROI 에지 밀도 비를 낸다."""
+    def row(case, params, image):
+        """한 줄: 공통 열 + Canny 보조 지표."""
+        total_ratio = round_to(float(np.mean(image == 255)), "0.0001")
+        lesion_density = float(np.mean(_roi_pixels(image, case["lesion"]) == 255))
+        other_density = float(np.mean(_roi_pixels(image, case["other"]) == 255))
+        density_ratio = None if other_density == 0 else round_to(lesion_density / other_density, "0.01")
+        return {
+            **base_row(case, params, cnr(image, case["lesion"], case["other"])),
+            "영상 전체 에지 픽셀 비율": total_ratio,
+            "음영 ROI 에지 밀도 ÷ 반대편 ROI 에지 밀도": show(density_ratio),
+        }
+
+    rows = [row(c, None, c["image"]) for c in cases]  # 기준선을 첫 줄에 (05 7.3)
+    for params in canny_combos():
+        for c in cases:
+            rows.append(row(c, params, apply_processing(c["image"], ALGO_CANNY, params)))
+    return rows
+
+
+def canny_grid_params() -> list[dict]:
+    """그리드 대표 파라미터: (low, high) 3쌍과 sigma 기본값(1.0)."""
+    sigma = PROCESSING_PARAMS[ALGO_CANNY]["sigma"]["default"]
+    return [{"low": low, "high": high, "sigma": sigma} for low, high in EXPERIMENT_CANNY_PARAMS["thresholds"]]
+
+
+# ---------------------------------------------------------------------------
 # 알고리즘별 실험 표: (CSV 줄 만들기, 그리드 대표 파라미터). None 은 담당자가 채울 자리
 #   CSV 줄은 base_row(case, params, cnr값) 에 05 7.3 보조 지표 열을 더해 만든다. 기준선 줄을 먼저 둔다
 # ---------------------------------------------------------------------------
@@ -273,7 +313,7 @@ EXPERIMENTS: dict[str, Optional[Experiment]] = {
     ALGO_CLAHE: (clahe_rows, clahe_grid_params),  # D
     ALGO_MEDIAN: (median_rows, median_grid_params),  # A
     ALGO_OTSU: None,  # B
-    ALGO_CANNY: None,  # C
+    ALGO_CANNY: (canny_rows, canny_grid_params),  # C
 }
 
 
