@@ -8,7 +8,7 @@ import numpy as np
 import pytest
 
 import pacs.db as db
-from pacs.config import ASSIGNED, CANCELLED, CASE_PENDING_ANSWER, CASE_READY, GRADED, IN_REVIEW
+from pacs.config import ANSWER_FILTER_NONE, ASSIGNED, CANCELLED, CASE_PENDING_ANSWER, CASE_READY, GRADED, IN_REVIEW
 from pacs.status import InvalidState, PermissionDenied, check_cancel
 
 TEACHER = {"uid": "t1", "name": "지도자", "role": "instructor"}
@@ -416,8 +416,10 @@ def test_list_cases_rows_and_order(fake):
     seed_case(fake, "CXR-003", status=CASE_PENDING_ANSWER, registered_at=at(2))
     asg_doc(fake, "CXR-001", STU_A, GRADED)
     asg_doc(fake, "CXR-001", STU_B, CANCELLED)
-    rows = db.list_cases(TEACHER)
+    result = db.list_cases(TEACHER)
+    rows = result["rows"]
     assert [r["id"] for r in rows] == ["CXR-002", "CXR-003", "CXR-001"]
+    assert result["pending_count"] == 1
     r1 = rows[2]
     assert (r1["label"], r1["zones"], r1["assigned_count"], r1["student_uids"]) == ("pneumonia", ["RM"], 1, ["sA"])
     assert rows[1]["label"] is None
@@ -431,20 +433,29 @@ def test_list_cases_filters(fake):
     asg_doc(fake, "CXR-001", STU_A, CANCELLED)
 
     def ids(**kw):
-        return [r["id"] for r in db.list_cases(TEACHER, **kw)]
+        return [r["id"] for r in db.list_cases(TEACHER, **kw)["rows"]]
 
     assert ids(keyword="cxr-00") == ["CXR-002", "CXR-001"]  # 글자 포함, 대소문자 무시
     assert ids(date_from=date(2026, 12, 2), date_to=date(2026, 12, 4)) == ["CXR-002"]
     assert ids(label="normal") == ["CXR-002"]
-    assert ids(label=db.ANSWER_NONE) == ["CXR-013"]
+    assert ids(label=ANSWER_FILTER_NONE) == ["CXR-013"]
     assert ids(status=CASE_PENDING_ANSWER) == ["CXR-013"]
     assert ids(student_uid="sA") == ["CXR-002"]  # 취소된 배정은 담당 학생에서 빠짐
+
+
+def test_list_cases_pending_count_ignores_filters(fake):
+    """정답 대기 수는 검색 조건과 상관없이 전체에서 센다."""
+    seed_case(fake, "CXR-001", registered_at=at(1), label="pneumonia")
+    seed_case(fake, "CXR-013", status=CASE_PENDING_ANSWER, registered_at=at(5))
+    result = db.list_cases(TEACHER, keyword="001")
+    assert [r["id"] for r in result["rows"]] == ["CXR-001"]
+    assert result["pending_count"] == 1
 
 
 def test_list_cases_date_uses_kst(fake):
     """등록일은 한국 날짜로 본다. UTC 12/1 16시는 한국으로 12/2다."""
     seed_case(fake, "CXR-001", registered_at=at(1, 16))
-    assert [r["id"] for r in db.list_cases(TEACHER, date_from=date(2026, 12, 2))] == ["CXR-001"]
+    assert [r["id"] for r in db.list_cases(TEACHER, date_from=date(2026, 12, 2))["rows"]] == ["CXR-001"]
 
 
 def test_list_students(fake):
@@ -558,3 +569,63 @@ def test_submit_bad_roi_saves_nothing(fake):
         db.submit_attempt(STU_A, "CXR-007_sA", VIEW)
     assert attempts(fake) == []
     assert fake.store[db.ASSIGNMENTS]["CXR-007_sA"]["status"] == IN_REVIEW
+
+
+# ---------------------------------------------------------------------------
+# === B 구역 === 판독 리포트
+# ---------------------------------------------------------------------------
+def seed_report(fake, status=GRADED, with_attempt=True):
+    """리포트 테스트 데이터."""
+    seed_people(fake)
+    put(fake, db.CASES, "CXR-007", {"status": CASE_READY, "view_position": "PA"})
+    put(fake, db.ASSIGNMENTS, "CXR-007_sA", {"case_id": "CXR-007", "student_uid": "sA", "status": status})
+    put(fake, db.ANSWER_KEYS, "CXR-007", {"label": "pneumonia", "zones": ["RM"], "history": [{"label": "normal"}]})
+    put(fake, db.AI_RESULTS, "CXR-007", {"ai_label": "pneumonia", "boxes": [], "history": [{"zones": []}]})
+    put(fake, db.FEEDBACK, "CXR-007_sA", {"comment": "좋아요", "author": "t1", "history": [{"comment": "처음"}]})
+    if with_attempt:
+        put(fake, db.ATTEMPTS, "a1", {"assignment_id": "CXR-007_sA", "attempt_no": 1, "label": "pneumonia"})
+        put(fake, db.ATTEMPTS, "a2", {"assignment_id": "CXR-007_sA", "attempt_no": 2, "label": "normal"})
+
+
+def test_report_for_student_hides_history(fake):
+    """실습생에게는 history가 빠진다."""
+    seed_report(fake)
+    report = db.get_report(STU_A, "CXR-007_sA")
+    assert report["attempt"]["id"] == "a2"  # 가장 큰 제출 차수
+    assert report["case"]["view_position"] == "PA"
+    assert report["student_name"] == "실습생A"
+    assert report["answer"]["zones"] == ["RM"]
+    assert report["feedback_author"] == "지도자"
+    for key in ("answer", "ai", "feedback"):
+        assert "history" not in report[key]
+
+
+def test_report_for_teacher_keeps_history(fake):
+    seed_report(fake)
+    report = db.get_report(TEACHER, "CXR-007_sA")
+    assert report["feedback"]["history"] == [{"comment": "처음"}]
+    assert report["answer"]["history"] == [{"label": "normal"}]
+
+
+def test_report_other_student_is_rejected(fake):
+    seed_report(fake)
+    with pytest.raises(PermissionDenied) as e:
+        db.get_report(STU_B, "CXR-007_sA")
+    assert e.value.message == "이 작업을 할 권한이 없습니다."
+
+
+def test_report_before_submit_is_rejected_for_student(fake):
+    """제출 전에는 실습생이 못 본다."""
+    seed_report(fake, status=IN_REVIEW, with_attempt=False)
+    with pytest.raises(InvalidState) as e:
+        db.get_report(STU_A, "CXR-007_sA")
+    assert e.value.message == "현재 상태(판독 중)에서는 할 수 없는 작업입니다."
+
+
+def test_report_not_found(fake):
+    """없는 배정이나 제출 전 배정."""
+    seed_report(fake, status=IN_REVIEW, with_attempt=False)
+    for user, target in ((TEACHER, "CXR-007_sA"), (STU_A, "CXR-999_sA")):
+        with pytest.raises(InvalidState) as e:
+            db.get_report(user, target)
+        assert e.value.message == "항목을 찾을 수 없습니다."
