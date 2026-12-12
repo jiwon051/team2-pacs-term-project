@@ -49,12 +49,18 @@ from pacs.config import (
 )
 from pacs.status import (
     MSG_ALREADY_ASSIGNED,
+    MSG_ANSWER_LOCKED,
+    MSG_MISSING_BOX,
+    MSG_MISSING_LABEL,
     MSG_NOT_FOUND,
     InvalidState,
     PermissionDenied,
     assignment_id as make_assignment_id,
+    check_answer_input,
     check_assign,
     check_cancel,
+    check_confirm_answer,
+    check_edit_answer,
     check_open,
     check_owner,
     check_role,
@@ -660,7 +666,15 @@ def get_report(user, assignment_id: str) -> dict:
 
 # === C 구역 === 케이스 등록·번호표(meta/counters), 정답 확정·수정(answer_keys), 피드백 코멘트(feedback), 피드백 대기·완료 업무
 from pacs.ai_model import run_inference
+from pacs.config import (
+    CASE_READY,
+    LABEL_NORMAL,
+    LABEL_PNEUMONIA,
+    ZONE_NAMES,
+)
 from pacs.dicom_io import DicomValidationError, read_dicom
+from pacs.grading import boxes_zones, sort_zones
+from pacs.roi import round_half_up
 from pacs.storage import delete_case_files, save_case_files
 
 MSG_DUPLICATE_CASE = "이미 등록된 영상입니다: {case_id}"
@@ -694,11 +708,9 @@ def register_case(
     """DICOM 파일을 검사·저장하고 케이스(정답 대기)와 AI 초안 결과를 생성한다 (05 16.2장, R-03, R-04, R-22)."""
     check_role(user, ROLE_INSTRUCTOR)
 
-    # ① 파일 검사 (1~4번: 확장자·용량·열기·PixelData) 및 촬영 정보 추출
     parsed = read_dicom(source, filename=filename)
     file_sha256 = parsed["file_sha256"]
 
-    # ② 중복 검사 (5번) — 번호표를 받기 전에 검사해 중복이면 case_seq 를 올리지 않는다
     duplicates = _query(CASES, "file_sha256", file_sha256)
     if duplicates:
         existing_id = duplicates[0]["id"]
@@ -707,10 +719,8 @@ def register_case(
             code="duplicate_file",
         )
 
-    # ③ 케이스 번호표 발급 (이후 ④~⑥ 실패 시에도 받은 번호는 다시 쓰지 않는다)
     case_id = _allocate_case_id()
 
-    # ④ 원본 .dcm 저장 & ⑤ 보기용 .png 저장 (덮어쓰기 금지)
     paths = save_case_files(
         case_id,
         parsed["raw_bytes"],
@@ -718,7 +728,6 @@ def register_case(
         base_dir=base_dir,
     )
 
-    # ⑥ cases 문서 + status_history 한 트랜잭션으로 저장 (실패 시 방금 저장한 파일 삭제)
     meta = parsed["metadata"]
     case_fields = {
         "source_id": meta["source_id"],
@@ -746,7 +755,6 @@ def register_case(
         delete_case_files(case_id, base_dir=base_dir)
         raise
 
-    # ⑦ AI 추론 → ai_results 저장 (run_ai=False면 건너뛴다, 실패해도 케이스 등록은 성공 유지)
     ai_result = None
     if run_ai:
         ai_result = run_inference(parsed["image_uint8"], case_id)
@@ -772,6 +780,179 @@ def register_case(
         "view_png_bytes": parsed["view_png_bytes"],
         "ai_result": ai_result,
     }
+
+
+def make_answer_explanation(label: str, zones: Optional[list[str]] = None) -> str:
+    """정해진 RSNA 기준 해설 문장을 만든다 (05 계산·처리 규칙 13.3장)."""
+    if label == LABEL_NORMAL:
+        return "정답: 정상 (RSNA 판독자 라벨 기준)"
+    ordered = sort_zones(zones or [])
+    zone_text = ", ".join(ZONE_NAMES[z] for z in ordered)
+    return f"정답: 폐렴 의심 · 음영 위치: {zone_text} 구역 (RSNA 판독자 라벨 기준)"
+
+
+def _normalize_answer_boxes(
+    label: str,
+    boxes: Optional[list[dict]],
+    width: Optional[int],
+    height: Optional[int],
+) -> list[dict]:
+    """정답 판단과 박스 좌표를 검사하고 0.5 올림 정수로 정리한다 (05 3.2·13.2·13.3장)."""
+    raw_boxes = list(boxes or []) if label == LABEL_PNEUMONIA else []
+    check_answer_input(label, raw_boxes)
+    if label == LABEL_NORMAL:
+        return []
+
+    clean_boxes: list[dict] = []
+    for box in raw_boxes:
+        x = round_half_up(float(box["x"]))
+        y = round_half_up(float(box["y"]))
+        w = round_half_up(float(box["w"]))
+        h = round_half_up(float(box["h"]))
+        if w <= 0 or h <= 0 or x < 0 or y < 0:
+            raise ValueError("박스 좌표와 크기는 0 이상의 정수여야 합니다.")
+        if width is not None and height is not None:
+            if x + w > int(width) or y + h > int(height):
+                raise ValueError("박스가 영상 범위를 벗어났습니다.")
+        clean_boxes.append({"x": x, "y": y, "w": w, "h": h})
+    return clean_boxes
+
+
+@db_function
+def get_case(user, case_id: str) -> Optional[dict]:
+    """지도자 화면(S-08 등)에서 케이스 단건 정보를 읽는다."""
+    check_role(user, ROLE_INSTRUCTOR)
+    return _get(CASES, case_id)
+
+
+@db_function
+def get_answer_key(user, case_id: str, assignment_id: Optional[str] = None) -> Optional[dict]:
+    """정답을 읽는다. 지도자는 이력 포함 전체, 실습생은 채점·피드백 완료 배정일 때 이력 제외하고 읽는다."""
+    check_role(user, ROLE_INSTRUCTOR, ROLE_STUDENT)
+    if user["role"] == ROLE_STUDENT:
+        assignment = _get(ASSIGNMENTS, assignment_id) if assignment_id else None
+        if assignment is None or assignment.get("case_id") != case_id:
+            raise PermissionDenied()
+        check_view_answer(user, assignment)
+
+    doc = _get(ANSWER_KEYS, case_id)
+    if doc is not None and user["role"] == ROLE_STUDENT:
+        doc.pop("history", None)
+    return doc
+
+
+@db_function
+def confirm_answer_key(
+    user: dict,
+    case_id: str,
+    label: str,
+    boxes: Optional[list[dict]] = None,
+    ai_draft_used: bool = False,
+    ai_boxes_edited: int = 0,
+) -> dict:
+    """정답 대기 케이스의 정답을 확정하고 상태를 접수로 전환한다 (05 13장, 03 3·11.2장)."""
+    check_role(user, ROLE_INSTRUCTOR)
+    raw_boxes = list(boxes or []) if label == LABEL_PNEUMONIA else []
+    check_answer_input(label, raw_boxes)
+
+    def work(tx):
+        """트랜잭션 안에서 정답을 저장하고 케이스 상태를 접수로 전환한다."""
+        case_ref = _ref(CASES, case_id)
+        case = _get_in_tx(tx, case_ref)
+        if case is None:
+            raise InvalidState(MSG_NOT_FOUND)
+        check_confirm_answer(user, case.get("status"), label, raw_boxes)
+
+        width = int(case.get("width", 0))
+        height = int(case.get("height", 0))
+        clean_boxes = _normalize_answer_boxes(
+            label, raw_boxes, case.get("width"), case.get("height")
+        )
+        zones = boxes_zones(clean_boxes, width, height) if clean_boxes else []
+        explanation = make_answer_explanation(label, zones)
+        edited = int(ai_boxes_edited) if ai_draft_used else 0
+
+        answer_doc = {
+            "label": label,
+            "boxes": clean_boxes,
+            "zones": zones,
+            "explanation": explanation,
+            "ai_draft_used": bool(ai_draft_used),
+            "ai_boxes_edited": edited,
+            "locked": False,
+            "confirmed_by": user["uid"],
+            "confirmed_at": SERVER_TIME,
+            "updated_by": user["uid"],
+            "updated_at": SERVER_TIME,
+            "history": [],
+        }
+        tx.set(_ref(ANSWER_KEYS, case_id), answer_doc)
+        _set_status(tx, user, case_ref, case, CASE_READY)
+        return {"id": case_id, **answer_doc}
+
+    return run_transaction(work)
+
+
+@db_function
+def update_answer_key(
+    user: dict,
+    case_id: str,
+    label: str,
+    boxes: Optional[list[dict]] = None,
+) -> dict:
+    """접수 상태이고 잠기지 않은 케이스의 정답을 수정하고 이전 내용을 history에 백업한다 (05 15장, R-27)."""
+    check_role(user, ROLE_INSTRUCTOR)
+    raw_boxes = list(boxes or []) if label == LABEL_PNEUMONIA else []
+    check_answer_input(label, raw_boxes)
+
+    def work(tx):
+        """트랜잭션 안에서 잠금 여부를 확인하고 정답 수정과 이력 백업을 저장한다."""
+        case_ref = _ref(CASES, case_id)
+        case = _get_in_tx(tx, case_ref)
+        if case is None:
+            raise InvalidState(MSG_NOT_FOUND)
+
+        answer_ref = _ref(ANSWER_KEYS, case_id)
+        current = _get_in_tx(tx, answer_ref)
+        if current is None:
+            raise InvalidState(MSG_NOT_FOUND)
+
+        check_edit_answer(user, case.get("status"), bool(current.get("locked")))
+        check_answer_input(label, raw_boxes)
+
+        width = int(case.get("width", 0))
+        height = int(case.get("height", 0))
+        clean_boxes = _normalize_answer_boxes(
+            label, raw_boxes, case.get("width"), case.get("height")
+        )
+        zones = boxes_zones(clean_boxes, width, height) if clean_boxes else []
+        explanation = make_answer_explanation(label, zones)
+
+        prev_snapshot = {
+            "label": current.get("label"),
+            "boxes": list(current.get("boxes") or []),
+            "zones": list(current.get("zones") or []),
+            "explanation": current.get("explanation", ""),
+            "updated_by": current.get("updated_by"),
+            "updated_at": current.get("updated_at"),
+        }
+        history = list(current.get("history") or [])
+        history.append(prev_snapshot)
+
+        updated_doc = {
+            **current,
+            "label": label,
+            "boxes": clean_boxes,
+            "zones": zones,
+            "explanation": explanation,
+            "updated_by": user["uid"],
+            "updated_at": SERVER_TIME,
+            "history": history,
+        }
+        tx.set(answer_ref, updated_doc)
+        return {"id": case_id, **updated_doc}
+
+    return run_transaction(work)
 
 
 # === D 구역 === 과제 열기(배정 -> 판독 중), 임시 저장(draft), 처리 이력(processing_logs)·처리 결과 저장, 비교 실험 케이스 읽기
