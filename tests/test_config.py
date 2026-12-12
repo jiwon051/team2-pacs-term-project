@@ -61,6 +61,20 @@ def test_processing_defaults_are_allowed_values():
                 assert spec["min"] <= spec["default"] <= spec["max"]
 
 
+def test_experiment_constants_match_rule():
+    """비교 실험 경로가 프로젝트 규칙서 5.1, Canny 조합이 계산·처리 규칙 7.3과 같고 앱 허용 범위 안인지 확인한다."""
+    assert config.EXPERIMENT_CASES_FILE == "experiments/cases.txt"
+    assert config.EXPERIMENT_RESULTS_DIR == "experiments/results"
+    assert config.EXPERIMENT_CANNY_PARAMS == {
+        "thresholds": ((25, 75), (50, 150), (100, 200)),
+        "sigmas": (0.0, 1.0, 2.0),
+    }
+    canny = config.PROCESSING_PARAMS[config.ALGO_CANNY]
+    for low, high in config.EXPERIMENT_CANNY_PARAMS["thresholds"]:
+        assert canny["low"]["min"] <= low < high <= canny["high"]["max"]
+    assert set(config.EXPERIMENT_CANNY_PARAMS["sigmas"]) <= set(canny["sigma"]["values"])
+
+
 def test_answer_filter_none_differs_from_labels():
     """정답 판단 검색의 "정답 없음" 값이 판단 코드와 겹치지 않는지 확인한다."""
     assert config.ANSWER_FILTER_NONE not in config.LABELS
