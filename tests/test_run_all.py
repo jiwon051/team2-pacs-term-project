@@ -115,7 +115,7 @@ def test_clahe_grid_params_min_default_max():
 def test_run_saves_clahe_csv_and_grid_and_skips_empty(tmp_path, capsys):
     """채운 CLAHE 만 CSV·그리드를 저장하고, 비어 있는 알고리즘은 건너뛴다."""
     cases = [_case(), {**_case(), "case_id": "CXR-010", "label": LABEL_NORMAL}]
-    assert run_all.run(cases, tmp_path) == ["clahe.csv", "clahe_grid.png"]
+    assert run_all.run(cases, tmp_path)[:2] == ["clahe.csv", "clahe_grid.png"]
     with open(tmp_path / "clahe.csv", encoding="utf-8-sig", newline="") as f:
         rows = list(csv.DictReader(f))
     assert len(rows) == 2 + 2 * 21 and rows[1]["판단"] == "정상"
@@ -145,3 +145,50 @@ def test_cnr_uses_unrounded_stats():
     pixels = image[20:30, 50:60].astype(float)
     exact = run_all.round_to(abs(133 - pixels.mean()) / pixels.std(), "0.01")
     assert run_all.cnr(image, LESION, OTHER) == exact == 2.43  # 반올림한 값으로는 32.2 / 13.2 = 2.44
+
+
+def test_otsu_rows_baseline_first_then_blurs():
+    """기준선 줄 뒤에 blur 4줄."""
+    rows = run_all.otsu_rows([_case()])
+    assert len(rows) == 1 + 4
+    assert rows[0] == {"케이스 ID": "CXR-003", "판단": "폐렴 의심", "파라미터": "원본", "CNR": 3.0,
+                       "Otsu 임계값": "—", "255 픽셀 비율(%)": "—", "음영 ROI 255 비율(%)": "—"}
+    assert [r["파라미터"] for r in rows[1:]] == ["blur=0", "blur=3", "blur=5", "blur=7"]
+
+
+def test_otsu_blur0_values():
+    """blur 0 값 확인."""
+    row = run_all.otsu_rows([_case()])[1]
+    assert 60 <= row["Otsu 임계값"] < 90
+    assert row["음영 ROI 255 비율(%)"] == 100.0
+    assert row["255 픽셀 비율(%)"] == run_all.round_to(200 / 4096 * 100, "0.1")
+
+
+def test_otsu_row_matches_app_functions():
+    """앱 처리 결과와 같은지."""
+    image = np.random.default_rng(5).integers(0, 256, (64, 64), dtype=np.uint8)
+    row = run_all.otsu_rows([_case(image)])[1 + 2]  # blur 5
+    result = run_all.apply_processing(image, "otsu", {"blur": 5})
+    threshold = row["Otsu 임계값"]
+    blurred = cv2.GaussianBlur(image, (5, 5), 0)
+    assert np.array_equal(result == 255, blurred > threshold)
+    assert row["CNR"] == run_all.show(run_all.cnr(result, LESION, OTHER))
+    assert row["255 픽셀 비율(%)"] == run_all.round_to(np.mean(result == 255) * 100, "0.1")
+    lesion = result[20:30, 4:14]
+    assert row["음영 ROI 255 비율(%)"] == run_all.round_to(np.mean(lesion == 255) * 100, "0.1")
+
+
+def test_otsu_grid_params_all_blurs():
+    """그리드 파라미터는 blur 전부."""
+    assert run_all.otsu_grid_params() == [{"blur": v} for v in PROCESSING_PARAMS["otsu"]["blur"]["values"]]
+
+
+def test_run_saves_otsu_csv_and_grid(tmp_path):
+    """Otsu CSV·그리드 저장."""
+    cases = [_case(), {**_case(), "case_id": "CXR-010", "label": LABEL_NORMAL}]
+    saved = run_all.run(cases, tmp_path)
+    assert "otsu.csv" in saved and "otsu_grid.png" in saved
+    with open(tmp_path / "otsu.csv", encoding="utf-8-sig", newline="") as f:
+        assert len(list(csv.DictReader(f))) == 2 + 2 * 4
+    grid = cv2.imread(str(tmp_path / "otsu_grid.png"))
+    assert grid.shape[:2] == (2 * run_all.GRID_CELL, 5 * run_all.GRID_CELL)
