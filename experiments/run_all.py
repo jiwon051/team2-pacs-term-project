@@ -266,6 +266,43 @@ def median_grid_params() -> list[dict]:
 
 
 # ---------------------------------------------------------------------------
+# Otsu (B)
+# ---------------------------------------------------------------------------
+def otsu_threshold(image: np.ndarray, blur: int) -> float:
+    """Otsu 임계값."""
+    src = cv2.GaussianBlur(image, (blur, blur), 0) if blur > 0 else image
+    threshold, _ = cv2.threshold(src, 0, 255, cv2.THRESH_BINARY + cv2.THRESH_OTSU)
+    return threshold
+
+
+def white_ratio(pixels: np.ndarray) -> float:
+    """255 픽셀 비율(%)."""
+    return round_to(np.mean(pixels == 255) * 100, "0.1")
+
+
+def otsu_rows(cases: list[dict]) -> list[dict]:
+    """Otsu blur 별 CSV 줄."""
+    rows = []
+    for c in cases:  # 기준선
+        rows.append({**base_row(c, None, cnr(c["image"], c["lesion"], c["other"])),
+                     "Otsu 임계값": NO_VALUE, "255 픽셀 비율(%)": NO_VALUE, "음영 ROI 255 비율(%)": NO_VALUE})
+    for params in combos(ALGO_OTSU):
+        for c in cases:
+            result = apply_processing(c["image"], ALGO_OTSU, params)
+            rows.append({**base_row(c, params, cnr(result, c["lesion"], c["other"])),
+                         "Otsu 임계값": otsu_threshold(c["image"], params["blur"]),
+                         "255 픽셀 비율(%)": white_ratio(result),
+                         "음영 ROI 255 비율(%)": white_ratio(_roi_pixels(result, c["lesion"]))})
+    return rows
+
+
+def otsu_grid_params() -> list[dict]:
+    """그리드 파라미터: blur 0·3·7."""
+    values = PROCESSING_PARAMS[ALGO_OTSU]["blur"]["values"]
+    return [{"blur": v} for v in (values[0], values[1], values[-1])]
+
+
+# ---------------------------------------------------------------------------
 # Canny (C)
 # ---------------------------------------------------------------------------
 def canny_combos() -> list[dict]:
@@ -278,16 +315,20 @@ def canny_combos() -> list[dict]:
 
 
 def canny_rows(cases: list[dict]) -> list[dict]:
-    """Canny (low, high) × sigma 조합마다 CNR, 영상 전체 에지 픽셀 비율, 음영/반대편 ROI 에지 밀도 비를 낸다."""
+    """Canny (low, high) × sigma 조합마다 CNR, 영상 전체 에지 픽셀 비율(%), 음영/반대편 ROI 에지 밀도 비를 낸다."""
     def row(case, params, image):
-        """한 줄: 공통 열 + Canny 보조 지표."""
-        total_ratio = round_to(float(np.mean(image == 255)), "0.0001")
-        lesion_density = float(np.mean(_roi_pixels(image, case["lesion"]) == 255))
-        other_density = float(np.mean(_roi_pixels(image, case["other"]) == 255))
-        density_ratio = None if other_density == 0 else round_to(lesion_density / other_density, "0.01")
+        """한 줄: 공통 열 + Canny 보조 지표 (기준선 원본은 "—")."""
+        if params is None:
+            total_ratio = None
+            density_ratio = None
+        else:
+            total_ratio = white_ratio(image)
+            lesion_density = float(np.mean(_roi_pixels(image, case["lesion"]) == 255))
+            other_density = float(np.mean(_roi_pixels(image, case["other"]) == 255))
+            density_ratio = None if other_density == 0 else round_to(lesion_density / other_density, "0.01")
         return {
             **base_row(case, params, cnr(image, case["lesion"], case["other"])),
-            "영상 전체 에지 픽셀 비율": total_ratio,
+            "영상 전체 에지 픽셀 비율(%)": show(total_ratio),
             "음영 ROI 에지 밀도 ÷ 반대편 ROI 에지 밀도": show(density_ratio),
         }
 
@@ -312,7 +353,7 @@ Experiment = tuple[Callable[[list[dict]], list[dict]], Callable[[], list[dict]]]
 EXPERIMENTS: dict[str, Optional[Experiment]] = {
     ALGO_CLAHE: (clahe_rows, clahe_grid_params),  # D
     ALGO_MEDIAN: (median_rows, median_grid_params),  # A
-    ALGO_OTSU: None,  # B
+    ALGO_OTSU: (otsu_rows, otsu_grid_params),  # B
     ALGO_CANNY: (canny_rows, canny_grid_params),  # C
 }
 

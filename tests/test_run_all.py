@@ -213,6 +213,54 @@ def test_run_saves_median_csv_and_grid(tmp_path, monkeypatch):
     assert grid.shape[:2] == (2 * run_all.GRID_CELL, 4 * run_all.GRID_CELL)
 
 
+# --- Otsu (B) ---
+def test_otsu_rows_baseline_first_then_blurs():
+    """기준선 줄 뒤에 blur 4줄."""
+    rows = run_all.otsu_rows([_case()])
+    assert len(rows) == 1 + 4
+    assert rows[0] == {"케이스 ID": "CXR-003", "판단": "폐렴 의심", "파라미터": "원본", "CNR": 3.0,
+                       "Otsu 임계값": "—", "255 픽셀 비율(%)": "—", "음영 ROI 255 비율(%)": "—"}
+    assert [r["파라미터"] for r in rows[1:]] == ["blur=0", "blur=3", "blur=5", "blur=7"]
+
+
+def test_otsu_blur0_values():
+    """blur 0 값 확인."""
+    row = run_all.otsu_rows([_case()])[1]
+    assert 60 <= row["Otsu 임계값"] < 90
+    assert row["음영 ROI 255 비율(%)"] == 100.0
+    assert row["255 픽셀 비율(%)"] == run_all.round_to(200 / 4096 * 100, "0.1")
+
+
+def test_otsu_row_matches_app_functions():
+    """앱 처리 결과와 같은지."""
+    image = np.random.default_rng(5).integers(0, 256, (64, 64), dtype=np.uint8)
+    row = run_all.otsu_rows([_case(image)])[1 + 2]  # blur 5
+    result = run_all.apply_processing(image, "otsu", {"blur": 5})
+    threshold = row["Otsu 임계값"]
+    blurred = cv2.GaussianBlur(image, (5, 5), 0)
+    assert np.array_equal(result == 255, blurred > threshold)
+    assert row["CNR"] == run_all.show(run_all.cnr(result, LESION, OTHER))
+    assert row["255 픽셀 비율(%)"] == run_all.round_to(np.mean(result == 255) * 100, "0.1")
+    lesion = result[20:30, 4:14]
+    assert row["음영 ROI 255 비율(%)"] == run_all.round_to(np.mean(lesion == 255) * 100, "0.1")
+
+
+def test_otsu_grid_params():
+    """그리드 파라미터는 blur 0·3·7."""
+    assert run_all.otsu_grid_params() == [{"blur": 0}, {"blur": 3}, {"blur": 7}]
+
+
+def test_run_saves_otsu_csv_and_grid(tmp_path):
+    """Otsu CSV·그리드 저장."""
+    cases = [_case(), {**_case(), "case_id": "CXR-010", "label": LABEL_NORMAL}]
+    saved = run_all.run(cases, tmp_path)
+    assert "otsu.csv" in saved and "otsu_grid.png" in saved
+    with open(tmp_path / "otsu.csv", encoding="utf-8-sig", newline="") as f:
+        assert len(list(csv.DictReader(f))) == 2 + 2 * 4
+    grid = cv2.imread(str(tmp_path / "otsu_grid.png"))
+    assert grid.shape[:2] == (2 * run_all.GRID_CELL, 4 * run_all.GRID_CELL)
+
+
 # --- Canny (C) ---
 def test_canny_combos_nine_combinations():
     """EXPERIMENT_CANNY_PARAMS 의 (low, high) 3쌍 × sigma 3개 = 9조합을 만든다."""
@@ -223,7 +271,7 @@ def test_canny_combos_nine_combinations():
 
 
 def test_canny_rows_baseline_first_and_zero_other_density():
-    """기준선 줄이 맨 앞(반대편 에지 밀도 0이면 "—"), 그 뒤로 9조합 줄이 붙는다."""
+    """기준선 줄이 맨 앞(보조 지표는 모두 "—"), 그 뒤로 9조합 줄이 붙는다."""
     rows = run_all.canny_rows([_case()])
     assert len(rows) == 1 + 9
     assert list(rows[0]) == [
@@ -231,12 +279,12 @@ def test_canny_rows_baseline_first_and_zero_other_density():
         "판단",
         "파라미터",
         "CNR",
-        "영상 전체 에지 픽셀 비율",
+        "영상 전체 에지 픽셀 비율(%)",
         "음영 ROI 에지 밀도 ÷ 반대편 ROI 에지 밀도",
     ]
     assert rows[0]["파라미터"] == "원본"
     assert rows[0]["CNR"] == 3.0
-    assert rows[0]["영상 전체 에지 픽셀 비율"] == 0.0
+    assert rows[0]["영상 전체 에지 픽셀 비율(%)"] == "—"
     assert rows[0]["음영 ROI 에지 밀도 ÷ 반대편 ROI 에지 밀도"] == "—"
     assert rows[1]["파라미터"] == "low=25, high=75, sigma=0.0"
 
@@ -248,14 +296,14 @@ def test_canny_row_matches_app_functions():
     params = {"low": 50, "high": 150, "sigma": 1.0}
     result = run_all.apply_processing(image, ALGO_CANNY, params)
 
-    expected_total = run_all.round_to(float(np.mean(result == 255)), "0.0001")
+    expected_total = run_all.white_ratio(result)
     lesion_edge = float(np.mean(result[LESION["y"]:LESION["y"] + LESION["h"], LESION["x"]:LESION["x"] + LESION["w"]] == 255))
     other_edge = float(np.mean(result[OTHER["y"]:OTHER["y"] + OTHER["h"], OTHER["x"]:OTHER["x"] + OTHER["w"]] == 255))
     expected_ratio = None if other_edge == 0 else run_all.round_to(lesion_edge / other_edge, "0.01")
 
     assert row["파라미터"] == "low=50, high=150, sigma=1.0"
     assert row["CNR"] == run_all.show(run_all.cnr(result, LESION, OTHER))
-    assert row["영상 전체 에지 픽셀 비율"] == expected_total
+    assert row["영상 전체 에지 픽셀 비율(%)"] == expected_total
     assert row["음영 ROI 에지 밀도 ÷ 반대편 ROI 에지 밀도"] == run_all.show(expected_ratio)
 
 
