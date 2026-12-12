@@ -198,7 +198,7 @@ def _set_status(tx, user: dict, ref, current: Optional[dict], to_status: str, fi
 
 
 # ===========================================================================
-# 데이터 함수. 각자 자기 구역에만 쓴다 
+# 데이터 함수. 각자 자기 구역에만 쓴다
 # ===========================================================================
 
 # === A 구역 === 로그인·사용자(users), 내 과제, 정답률·결과 표 조회, AI 결과(ai_results), 시연 데이터
@@ -634,6 +634,119 @@ def get_report(user, assignment_id: str) -> dict:
 
 
 # === C 구역 === 케이스 등록·번호표(meta/counters), 정답 확정·수정(answer_keys), 피드백 코멘트(feedback), 피드백 대기·완료 업무
+from pacs.ai_model import run_inference
+from pacs.dicom_io import DicomValidationError, read_dicom
+from pacs.storage import delete_case_files, save_case_files
+
+MSG_DUPLICATE_CASE = "이미 등록된 영상입니다: {case_id}"
+
+
+def _allocate_case_id() -> str:
+    """트랜잭션으로 meta/counters.case_seq 를 1 올리고 새 케이스 ID(CXR-001 형식)를 발급한다 (05 16.3장)."""
+
+    def work(tx):
+        counter_ref = _ref(META, "counters")
+        counter_doc = _get_in_tx(tx, counter_ref)
+        current_seq = int(counter_doc.get("case_seq", 0)) if counter_doc else 0
+        next_seq = current_seq + 1
+        if counter_doc is None:
+            tx.set(counter_ref, {"case_seq": next_seq})
+        else:
+            tx.update(counter_ref, {"case_seq": next_seq})
+        return f"CXR-{next_seq:03d}"
+
+    return run_transaction(work)
+
+
+@db_function
+def register_case(
+    user,
+    source,
+    filename: Optional[str] = None,
+    base_dir=None,
+    run_ai: bool = True,
+) -> dict:
+    """DICOM 파일을 검사·저장하고 케이스(정답 대기)와 AI 초안 결과를 생성한다 (05 16.2장, R-03, R-04, R-22)."""
+    check_role(user, ROLE_INSTRUCTOR)
+
+    # ① 파일 검사 (1~4번: 확장자·용량·열기·PixelData) 및 촬영 정보 추출
+    parsed = read_dicom(source, filename=filename)
+    file_sha256 = parsed["file_sha256"]
+
+    # ② 중복 검사 (5번) — 번호표를 받기 전에 검사해 중복이면 case_seq 를 올리지 않는다
+    duplicates = _query(CASES, "file_sha256", file_sha256)
+    if duplicates:
+        existing_id = duplicates[0]["id"]
+        raise DicomValidationError(
+            MSG_DUPLICATE_CASE.format(case_id=existing_id),
+            code="duplicate_file",
+        )
+
+    # ③ 케이스 번호표 발급 (이후 ④~⑥ 실패 시에도 받은 번호는 다시 쓰지 않는다)
+    case_id = _allocate_case_id()
+
+    # ④ 원본 .dcm 저장 & ⑤ 보기용 .png 저장 (덮어쓰기 금지)
+    paths = save_case_files(
+        case_id,
+        parsed["raw_bytes"],
+        parsed["view_png_bytes"],
+        base_dir=base_dir,
+    )
+
+    # ⑥ cases 문서 + status_history 한 트랜잭션으로 저장 (실패 시 방금 저장한 파일 삭제)
+    meta = parsed["metadata"]
+    case_fields = {
+        "source_id": meta["source_id"],
+        "view_position": meta["view_position"],
+        "age": meta["age"],
+        "sex": meta["sex"],
+        "width": meta["width"],
+        "height": meta["height"],
+        "original_path": paths["original_path"],
+        "view_path": paths["view_path"],
+        "file_sha256": file_sha256,
+        "registered_by": user["uid"],
+        "registered_at": SERVER_TIME,
+    }
+
+    def save_case_tx(tx):
+        case_ref = _ref(CASES, case_id)
+        if _get_in_tx(tx, case_ref) is not None:
+            raise InvalidState(f"이미 존재하는 케이스 ID입니다: {case_id}")
+        _set_status(tx, user, case_ref, None, CASE_PENDING_ANSWER, case_fields)
+
+    try:
+        run_transaction(save_case_tx)
+    except Exception:
+        delete_case_files(case_id, base_dir=base_dir)
+        raise
+
+    # ⑦ AI 추론 → ai_results 저장 (run_ai=False면 건너뛴다, 실패해도 케이스 등록은 성공 유지)
+    ai_result = None
+    if run_ai:
+        ai_result = run_inference(parsed["image_uint8"], case_id)
+        try:
+            save_ai_result(user, case_id, ai_result)
+        except Exception as exc:
+            logger.warning("db.register_case save_ai_result failed case=%s err=%s", case_id, exc)
+            if ai_result.get("status") != "failed":
+                ai_result = {
+                    **ai_result,
+                    "status": "failed",
+                    "boxes": [],
+                    "zones": [],
+                    "error": "AI 결과 저장 중 오류가 발생했습니다.",
+                }
+
+    return {
+        "case_id": case_id,
+        "status": CASE_PENDING_ANSWER,
+        "metadata": meta,
+        "original_path": paths["original_path"],
+        "view_path": paths["view_path"],
+        "view_png_bytes": parsed["view_png_bytes"],
+        "ai_result": ai_result,
+    }
 
 
 # === D 구역 === 과제 열기(배정 -> 판독 중), 임시 저장(draft), 처리 이력(processing_logs)·처리 결과 저장, 비교 실험 케이스 읽기
