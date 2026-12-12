@@ -5,44 +5,25 @@ from __future__ import annotations
 import streamlit as st
 
 from pacs import db
-from pacs.config import AI_THRESHOLD, LABEL_NAMES, ROLE_INSTRUCTOR
+from pacs.ai_model import boxes_over_threshold
+from pacs.config import ANSWER_PAGE, LABEL_NAMES, ROLE_INSTRUCTOR
 from pacs.dicom_io import DicomValidationError
 from pacs.status import InvalidState, PermissionDenied
+from ui.common import require_login
 
-try:
-    st.set_page_config(page_title="케이스 등록", layout="wide")
-except Exception:
-    pass
-
-
-def _check_instructor() -> dict:
-    """로그인 및 지도자 권한을 확인한다 (03 상태·권한 규칙 8·10장)."""
-    user = st.session_state.get("user")
-    if not user:
-        st.error("로그인이 필요합니다.")
-        st.stop()
-    if user.get("role") != ROLE_INSTRUCTOR:
-        st.error("이 작업을 할 권한이 없습니다.")
-        st.stop()
-    return user
-
-
-def _start_submit() -> None:
-    """[등록] 버튼 클릭 즉시 중복 클릭을 막기 위해 제출 플래그를 켠다 (03 11.3장)."""
-    st.session_state["s07_submitting"] = True
+st.set_page_config(page_title="케이스 등록", layout="wide")
 
 
 def _render_ai_summary(ai_result: dict) -> None:
     """AI 추론 성공·실패 결과를 화면 명세서 7.7장 형식에 맞춰 표시한다."""
-    if ai_result.get("status") == "failed":
+    status = ai_result.get("status")
+    if status == "failed":
         reason = ai_result.get("error") or "AI 추론에 실패했습니다."
         st.warning(f"AI 초안 생성 실패: {reason} (정답 입력 화면에서 직접 입력할 수 있습니다.)")
         return
 
     threshold = ai_result.get("threshold")
-    if threshold is None:
-        threshold = AI_THRESHOLD if AI_THRESHOLD is not None else 0.1
-    boxes = [b for b in ai_result.get("boxes", []) if float(b.get("conf", 0.0)) >= float(threshold)]
+    boxes = boxes_over_threshold(ai_result.get("boxes", []), threshold)
     ai_label = ai_result.get("ai_label", "")
     label_text = LABEL_NAMES.get(ai_label, ai_label or "-")
     inference_ms = ai_result.get("inference_ms")
@@ -65,8 +46,7 @@ def _render_result(result: dict) -> None:
     left_col, right_col = st.columns([1, 1])
     with left_col:
         st.subheader("등록 결과")
-        age_val = meta.get("age")
-        age_text = f"{age_val}세" if age_val not in (None, "") else "-"
+        age_text = f"{meta['age']}세" if meta.get("age") is not None else "-"
         view_pos = meta.get("view_position") or "-"
         sex_text = meta.get("sex") or "-"
         size_text = f"{meta.get('width', 0)} × {meta.get('height', 0)}"
@@ -80,40 +60,31 @@ def _render_result(result: dict) -> None:
         _render_ai_summary(ai_result)
 
         st.divider()
-        if st.button("정답 입력으로 이동", key=f"goto_answer_{case_id}"):
-            st.query_params["case"] = case_id
-            st.session_state["selected_case_id"] = case_id
-            st.switch_page("pages/instructor_answer.py")
+        if st.button("정답 입력으로 이동", type="primary", key=f"goto_answer_{case_id}"):
+            st.switch_page(ANSWER_PAGE, query_params={"case": case_id})
 
     with right_col:
         st.image(
             result["view_png_bytes"],
             caption=f"{case_id} 보기용 영상",
-            use_container_width=True,
+            width="stretch",
         )
 
 
 def main() -> None:
-    user = _check_instructor()
+    user = require_login(ROLE_INSTRUCTOR)
 
     st.title("케이스 등록")
     st.caption("DICOM(.dcm) 파일, 20MB 이하")
 
+    # 확장자 필터(type)를 지정하지 않아 .dcm 외 파일도 우리 검사 함수가 05 2장 문구로 거절한다
     uploaded = st.file_uploader(
         "DICOM 파일 선택",
         type=None,
         accept_multiple_files=False,
     )
 
-    is_submitting = bool(st.session_state.get("s07_submitting", False))
-    clicked = st.button(
-        "등록",
-        type="primary",
-        disabled=(uploaded is None or is_submitting),
-        on_click=_start_submit,
-    )
-
-    if clicked and uploaded is not None:
+    if st.button("등록", type="primary", disabled=(uploaded is None)):
         try:
             with st.spinner("케이스를 등록하고 AI 초안을 분석하는 중입니다..."):
                 result = db.register_case(
@@ -131,8 +102,6 @@ def main() -> None:
         except Exception:
             st.session_state.pop("s07_last_result", None)
             st.error("케이스 등록 중 오류가 발생했습니다. 잠시 후 다시 시도해 주세요.")
-        finally:
-            st.session_state["s07_submitting"] = False
 
     last_result = st.session_state.get("s07_last_result")
     if last_result:
