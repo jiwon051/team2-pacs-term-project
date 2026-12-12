@@ -122,3 +122,15 @@ def test_run_saves_clahe_csv_and_grid_and_skips_empty(tmp_path, capsys):
     grid = cv2.imread(str(tmp_path / "clahe_grid.png"))
     assert grid.shape[:2] == (2 * run_all.GRID_CELL, 4 * run_all.GRID_CELL)  # 2행 × (원본 + 대표 3)
     assert "건너뜁니다" in capsys.readouterr().out
+
+
+def test_grid_text_is_ascii(tmp_path, monkeypatch):
+    """cv2.putText 는 한글·"—"를 못 그리므로 그리드 글자는 ASCII 만 쓴다 (원본 → original, — → -)."""
+    texts = []
+    real = cv2.putText
+    monkeypatch.setattr(run_all.cv2, "putText", lambda img, text, *a, **k: (texts.append(text), real(img, text, *a, **k))[1])
+    flat = _image()
+    flat[20:30, 50:60] = 100  # 반대편 표준편차 0 → CNR 없음
+    run_all.write_grid(tmp_path / "g.png", [_case(flat)], "clahe", run_all.clahe_grid_params())
+    assert texts[:2] == ["CXR-003 original", "CNR -"]
+    assert all(t.isascii() for t in texts)

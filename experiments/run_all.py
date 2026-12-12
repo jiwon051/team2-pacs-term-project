@@ -8,7 +8,8 @@ experiments/cases.txt 의 고정 6장에 네 알고리즘을 같은 기준으로
 채울 자리는 맨 아래 EXPERIMENTS 표에 있다.
 
 실행 (저장소 맨 위에서)
-    python experiments/run_all.py /home/ubuntu/pacs_demo
+    python experiments/run_all.py                         보기용 영상은 PACS_DATA_DIR 에서 읽는다
+    python experiments/run_all.py /home/ubuntu/pacs_data  다른 영상 폴더를 쓸 때
 """
 from __future__ import annotations
 
@@ -45,6 +46,9 @@ from pacs.roi import box_from_points, roi_stats  # noqa: E402
 SCRIPT_USER = {"uid": "run_all", "role": ROLE_INSTRUCTOR}
 NO_VALUE = "—"  # 표준편차가 0이라 나눌 수 없을 때 (05 7.3)
 BASELINE = "원본"
+# 그리드 글자는 cv2.putText 가 한글·"—"를 못 그려서 ASCII 로 쓴다
+GRID_BASELINE = "original"
+GRID_NO_VALUE = "-"
 GRID_CELL = 256  # 그리드 한 칸 크기(px). 결과 그림에만 쓰는 값
 
 
@@ -102,8 +106,8 @@ def case_rois(entry: dict, case: dict) -> tuple[dict, dict]:
     return left, right
 
 
-def load_cases(cases_file: Path, data_dir: Path) -> list[dict]:
-    """cases.txt 의 케이스마다 정답과 보기용 영상을 읽어 [{case_id, label, image, lesion, other}] 로 만든다."""
+def load_cases(cases_file: Path, data_dir: Optional[Path] = None) -> list[dict]:
+    """cases.txt 의 케이스마다 정답과 보기용 영상을 읽어 [{case_id, label, image, lesion, other}] 로 만든다. data_dir 가 없으면 PACS_DATA_DIR."""
     loaded = []
     for entry in parse_cases(cases_file.read_text(encoding="utf-8")):
         case = db.get_experiment_case(SCRIPT_USER, entry["case_id"])
@@ -165,7 +169,8 @@ def _cell(image: np.ndarray, lesion: dict, other: dict, title: str) -> np.ndarra
         p0 = (int(roi["x"] * sx), int(roi["y"] * sy))
         p1 = (int((roi["x"] + roi["w"]) * sx), int((roi["y"] + roi["h"]) * sy))
         cv2.rectangle(cell, p0, p1, color, OVERLAY_ROI["width"])
-    for i, text in enumerate((title, f"CNR {show(cnr(image, lesion, other))}")):
+    value = cnr(image, lesion, other)
+    for i, text in enumerate((title, f"CNR {GRID_NO_VALUE if value is None else value}")):
         cv2.putText(cell, text, (4, 16 + 18 * i), cv2.FONT_HERSHEY_SIMPLEX, 0.45, color, 1, cv2.LINE_AA)
     return cell
 
@@ -174,7 +179,7 @@ def write_grid(path: Path, cases: list[dict], algorithm: str, grid_params: list[
     """영상(행) × 원본·대표 파라미터(열) 전후 비교 그리드 PNG 를 저장한다."""
     rows = []
     for case in cases:
-        cells = [_cell(case["image"], case["lesion"], case["other"], f"{case['case_id']} {BASELINE}")]
+        cells = [_cell(case["image"], case["lesion"], case["other"], f"{case['case_id']} {GRID_BASELINE}")]
         for params in grid_params:
             result = apply_processing(case["image"], algorithm, params)
             cells.append(_cell(result, case["lesion"], case["other"], params_text(params)))
@@ -248,7 +253,7 @@ def run(cases: list[dict], results_dir: Path) -> list[str]:
 def main() -> None:
     """명령줄에서 영상 폴더를 받아 실험을 실행한다."""
     parser = argparse.ArgumentParser(description="알고리즘 비교 실험 (계산·처리 규칙 7.3)")
-    parser.add_argument("data_dir", type=Path, help="PACS_DATA_DIR (보기용 영상이 있는 폴더)")
+    parser.add_argument("data_dir", type=Path, nargs="?", help="보기용 영상이 있는 폴더. 없으면 PACS_DATA_DIR")
     args = parser.parse_args()
     cases = load_cases(REPO / config.EXPERIMENT_CASES_FILE, args.data_dir)
     for name in run(cases, REPO / config.EXPERIMENT_RESULTS_DIR):
