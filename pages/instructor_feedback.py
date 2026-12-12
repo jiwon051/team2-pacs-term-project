@@ -14,7 +14,7 @@ from ui.common import format_time, require_login
 
 TITLE = "피드백 대기"
 MSG_NO_PENDING = "피드백을 기다리는 판독 리포트가 없습니다."
-REPORT_PAGE = getattr(config, "REPORT_PAGE", "pages/report.py")
+REPORT_PAGE = config.REPORT_PAGE
 
 logger = logging.getLogger(__name__)
 

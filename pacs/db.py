@@ -13,6 +13,8 @@
 # 4. 조회는 _query 로 조건 하나로만 한다. 정렬·나머지 걸러내기는 Python에서 한다 (복합 인덱스 금지).
 # 5. 밑줄(_)로 시작하는 함수는 이 파일 안에서만 쓴다. 권한 검사를 하지 않으므로 화면에서 부르지 않는다.
 # 6. 각자 자기 기능의 데이터 함수는 아래 자기 구역에만 쓴다.
+
+
 from __future__ import annotations
 
 import functools
@@ -24,18 +26,21 @@ import firebase_admin
 from firebase_admin import credentials, firestore
 from google.cloud.firestore_v1.base_query import FieldFilter
 
-from pacs.ai_model import apply_threshold
+from pacs.ai_model import apply_threshold, run_inference
 from pacs.config import (
     AI_DONE,
     ANSWER_FILTER_NONE,
     ASSIGNED,
     CANCELLED,
     CASE_PENDING_ANSWER,
+    CASE_READY,
     FEEDBACK_DONE,
     FIREBASE_CREDENTIALS,
     GRADED,
     IN_REVIEW,
     KST,
+    LABEL_NORMAL,
+    LABEL_PNEUMONIA,
     LABELS,
     PROCESSING_VERSION,
     ROLE_INSTRUCTOR,
@@ -45,8 +50,14 @@ from pacs.config import (
     TAB_FEEDBACK,
     TAB_GRADED,
     TAB_UNREAD,
+    ZONE_NAMES,
     ZONES,
 )
+from pacs.dicom_io import DicomValidationError, read_dicom
+from pacs.grading import boxes_zones, sort_zones
+from pacs.processing import apply_processing, check_settings
+from pacs.report import make_attempt, make_roi_stats
+from pacs.roi import check_roi, roi_stats, round_half_up
 from pacs.status import (
     MSG_ALREADY_ASSIGNED,
     MSG_ANSWER_LOCKED,
@@ -73,11 +84,8 @@ from pacs.status import (
     make_history,
     state_message,
 )
-from pacs.grading import sort_zones
 from pacs import storage
-from pacs.processing import apply_processing, check_settings
-from pacs.report import make_attempt, make_roi_stats
-from pacs.roi import check_roi, roi_stats
+from pacs.storage import delete_case_files, save_case_files
 
 logger = logging.getLogger("pacs.db")
 
@@ -667,10 +675,6 @@ def get_report(user, assignment_id: str) -> dict:
 
 
 # === C 구역 === 케이스 등록·번호표(meta/counters), 정답 확정·수정(answer_keys), 피드백 코멘트(feedback), 피드백 대기·완료 업무
-from pacs.ai_model import run_inference
-from pacs.dicom_io import DicomValidationError, read_dicom
-from pacs.storage import delete_case_files, save_case_files
-
 MSG_DUPLICATE_CASE = "이미 등록된 영상입니다: {case_id}"
 
 
@@ -702,11 +706,9 @@ def register_case(
     """DICOM 파일을 검사·저장하고 케이스(정답 대기)와 AI 초안 결과를 생성한다 (05 16.2장, R-03, R-04, R-22)."""
     check_role(user, ROLE_INSTRUCTOR)
 
-    # ① 파일 검사 (1~4번: 확장자·용량·열기·PixelData) 및 촬영 정보 추출
     parsed = read_dicom(source, filename=filename)
     file_sha256 = parsed["file_sha256"]
 
-    # ② 중복 검사 (5번) — 번호표를 받기 전에 검사해 중복이면 case_seq 를 올리지 않는다
     duplicates = _query(CASES, "file_sha256", file_sha256)
     if duplicates:
         existing_id = duplicates[0]["id"]
@@ -715,10 +717,8 @@ def register_case(
             code="duplicate_file",
         )
 
-    # ③ 케이스 번호표 발급 (이후 ④~⑥ 실패 시에도 받은 번호는 다시 쓰지 않는다)
     case_id = _allocate_case_id()
 
-    # ④ 원본 .dcm 저장 & ⑤ 보기용 .png 저장 (덮어쓰기 금지)
     paths = save_case_files(
         case_id,
         parsed["raw_bytes"],
@@ -726,7 +726,6 @@ def register_case(
         base_dir=base_dir,
     )
 
-    # ⑥ cases 문서 + status_history 한 트랜잭션으로 저장 (실패 시 방금 저장한 파일 삭제)
     meta = parsed["metadata"]
     case_fields = {
         "source_id": meta["source_id"],
@@ -754,7 +753,6 @@ def register_case(
         delete_case_files(case_id, base_dir=base_dir)
         raise
 
-    # ⑦ AI 추론 → ai_results 저장 (run_ai=False면 건너뛴다, 실패해도 케이스 등록은 성공 유지)
     ai_result = None
     if run_ai:
         ai_result = run_inference(parsed["image_uint8"], case_id)
