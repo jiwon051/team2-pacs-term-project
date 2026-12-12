@@ -40,7 +40,7 @@ from pacs.config import (  # noqa: E402
     ROLE_INSTRUCTOR,
 )
 from pacs.processing import apply_processing  # noqa: E402
-from pacs.roi import box_from_points, roi_stats  # noqa: E402
+from pacs.roi import _roi_pixels, box_from_points, roi_stats  # noqa: E402
 
 # 데이터 함수를 부를 때 쓰는 사용자. 거절 기록에 스크립트 이름이 남는다
 SCRIPT_USER = {"uid": "run_all", "role": ROLE_INSTRUCTOR}
@@ -124,10 +124,12 @@ def load_cases(cases_file: Path, data_dir: Optional[Path] = None) -> list[dict]:
 
 def cnr(image: np.ndarray, lesion: dict, other: dict) -> Optional[float]:
     """CNR = |음영 평균 − 반대편 평균| ÷ 반대편 표준편차 (소수 둘째 자리). 표준편차가 0이면 None."""
-    a, b = roi_stats(image, lesion), roi_stats(image, other)
-    if b["std"] == 0:
+    # 표시용으로 반올림한 roi_stats 대신 ROI 픽셀로 바로 계산하고 마지막에만 반올림한다
+    a = _roi_pixels(image, lesion).astype(np.float64)
+    b = _roi_pixels(image, other).astype(np.float64)
+    if b.std() == 0:
         return None
-    return round_to(abs(a["mean"] - b["mean"]) / b["std"], "0.01")
+    return round_to(abs(a.mean() - b.mean()) / b.std(), "0.01")
 
 
 def show(value) -> object:

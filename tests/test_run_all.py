@@ -134,3 +134,14 @@ def test_grid_text_is_ascii(tmp_path, monkeypatch):
     run_all.write_grid(tmp_path / "g.png", [_case(flat)], "clahe", run_all.clahe_grid_params())
     assert texts[:2] == ["CXR-003 original", "CNR -"]
     assert all(t.isascii() for t in texts)
+
+
+def test_cnr_uses_unrounded_stats():
+    """평균·표준편차를 소수 첫째 자리로 반올림하지 않고 계산한 뒤 마지막에만 반올림한다."""
+    image = _image()
+    image[20:30, 4:14] = 133
+    image[20:30, 50:60] = 90
+    image[20:30, 50:60:3] = 117  # 반대편: 10열 중 4열이 117 → 평균 100.8, 표준편차 13.227… (반올림하면 13.2)
+    pixels = image[20:30, 50:60].astype(float)
+    exact = run_all.round_to(abs(133 - pixels.mean()) / pixels.std(), "0.01")
+    assert run_all.cnr(image, LESION, OTHER) == exact == 2.43  # 반올림한 값으로는 32.2 / 13.2 = 2.44
