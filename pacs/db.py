@@ -40,6 +40,7 @@ from pacs.config import (
     PROCESSING_VERSION,
     ROLE_INSTRUCTOR,
     ROLE_STUDENT,
+    ROLES,
     STUDENT_TABS,
     TAB_FEEDBACK,
     TAB_GRADED,
@@ -205,6 +206,30 @@ def _set_status(tx, user: dict, ref, current: Optional[dict], to_status: str, fi
 def get_user(uid: str) -> Optional[dict]:
     """로그인할 때 본인 uid의 users 문서를 읽는다. 없으면 None (요청 사용자 검사 없음, 03 8장)."""
     return _get(USERS, uid)
+
+
+@db_function
+def save_user(user, uid: str, name: str, email: str, role: str) -> None:
+    """시드에서 계정의 users/{uid} 문서(name·email·role)를 쓴다. 앱 화면에서는 부르지 않는다 (R-26)."""
+    check_role(user, ROLE_INSTRUCTOR)
+    if role not in ROLES:
+        raise ValueError(f"역할 코드가 아닙니다: {role}")
+    run_transaction(lambda tx: tx.set(_ref(USERS, uid), {"name": name, "email": email, "role": role}))
+
+
+@db_function
+def mark_mock_attempt(user, attempt_id: str) -> None:
+    """시드가 제출한 판독 리포트를 모의 데이터(is_mock = 참)로 표시한다 (02 11장)."""
+    check_role(user, ROLE_INSTRUCTOR)
+
+    def work(tx):
+        """판독 리포트가 있는지 다시 확인하고 is_mock 만 바꾼다."""
+        ref = _ref(ATTEMPTS, attempt_id)
+        if _get_in_tx(tx, ref) is None:
+            raise InvalidState(MSG_NOT_FOUND)
+        tx.update(ref, {"is_mock": True})
+
+    run_transaction(work)
 
 
 # ai_results 문서에 저장하는 필드 (02 데이터 명세서 1.10, history 제외)
@@ -749,7 +774,7 @@ def register_case(
     }
 
 
-# === D 구역 === 과제 열기(배정 -> 판독 중), 임시 저장(draft), 처리 이력(processing_logs)·처리 결과 저장
+# === D 구역 === 과제 열기(배정 -> 판독 중), 임시 저장(draft), 처리 이력(processing_logs)·처리 결과 저장, 비교 실험 케이스 읽기
 # 판독 화면에 돌려주는 케이스 필드. 정답·AI 결과는 넣지 않는다 (03 7장, R-18)
 _REVIEW_CASE_FIELDS = ("view_path", "view_position", "width", "height")
 
@@ -894,3 +919,18 @@ def save_processing_result(user, assignment_id: str, view_image, algorithm: str,
         storage.delete_result_file(path)  # 기록이 실패하면 방금 저장한 PNG를 지운다 (05 16.1)
         raise
     return ref.id
+
+
+@db_function
+def get_experiment_case(user, case_id: str) -> dict:
+    """비교 실험용으로 케이스의 보기용 영상 경로·크기와 정답 판단·박스를 돌려준다 (05 7.3, 지도자만)."""
+    check_role(user, ROLE_INSTRUCTOR)
+    case, answer = _get(CASES, case_id), _get(ANSWER_KEYS, case_id)
+    if case is None or answer is None:
+        raise InvalidState(MSG_NOT_FOUND)
+    return {
+        "case_id": case_id,
+        **{k: case.get(k) for k in ("view_path", "width", "height")},
+        "label": answer["label"],
+        "boxes": answer.get("boxes") or [],
+    }
