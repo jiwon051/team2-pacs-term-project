@@ -240,3 +240,91 @@ def test_list_feedback_done_sorts_by_commented_at_latest_first(fake_db, instruct
     rows = db.list_feedback_done(instructor)
     assert [r["assignment_id"] for r in rows] == ["CXR-002_uid_stuA", "CXR-001_uid_stuA"]
     assert rows[0]["commented_at"] == t_fb2
+
+
+def test_get_case_done_detail_returns_reports_and_logs(fake_db, instructor, student_a):
+    """S-10 케이스별 상세 조회는 채점·피드백 완료 리포트와 전체 학생 처리 이력을 최신순으로 반환한다."""
+    put(fake_db, db.CASES, "CXR-010", {"view_position": "PA", "status": "ready"})
+    put(fake_db, db.USERS, "uid_stuA", {"role": ROLE_STUDENT, "name": "실습생A"})
+    put(fake_db, db.USERS, "uid_stuB", {"role": ROLE_STUDENT, "name": "실습생B"})
+
+    t_sub1 = datetime(2026, 12, 12, 10, 0, tzinfo=timezone.utc)
+    t_sub2 = datetime(2026, 12, 12, 11, 0, tzinfo=timezone.utc)
+    t_fb = datetime(2026, 12, 12, 12, 0, tzinfo=timezone.utc)
+
+    _seed_assignment(fake_db, "CXR-010_uid_stuA", "CXR-010", "uid_stuA", status=FEEDBACK_DONE)
+    _seed_assignment(fake_db, "CXR-010_uid_stuB", "CXR-010", "uid_stuB", status=GRADED)
+    _seed_assignment(fake_db, "CXR-010_uid_stuC", "CXR-010", "uid_stuC", status=IN_REVIEW)
+
+    put(
+        fake_db,
+        db.ATTEMPTS,
+        "att_a",
+        {
+            "assignment_id": "CXR-010_uid_stuA",
+            "case_id": "CXR-010",
+            "attempt_no": 1,
+            "label": LABEL_PNEUMONIA,
+            "submitted_at": t_sub1,
+            "is_mock": False,
+            "score": {"label_ok": True, "perfect": True},
+        },
+    )
+    put(
+        fake_db,
+        db.ATTEMPTS,
+        "att_b",
+        {
+            "assignment_id": "CXR-010_uid_stuB",
+            "case_id": "CXR-010",
+            "attempt_no": 1,
+            "label": LABEL_NORMAL,
+            "submitted_at": t_sub2,
+            "is_mock": True,
+            "score": {"label_ok": False, "perfect": False},
+        },
+    )
+    put(fake_db, db.FEEDBACK, "CXR-010_uid_stuA", {"comment": "잘했습니다.", "created_at": t_fb})
+
+    put(
+        fake_db,
+        db.PROCESSING_LOGS,
+        "log_1",
+        {
+            "case_id": "CXR-010",
+            "created_by": "uid_stuA",
+            "algorithm": "clahe",
+            "params": {"clip_limit": 2.0, "tile": 8},
+            "roi": {},
+            "roi_stats": {},
+            "result_path": "results/CXR-010_log_1.png",
+            "created_at": t_sub1,
+        },
+    )
+    put(
+        fake_db,
+        db.PROCESSING_LOGS,
+        "log_2",
+        {
+            "case_id": "CXR-010",
+            "created_by": "uid_stuB",
+            "algorithm": "canny",
+            "params": {"low": 50, "high": 150, "sigma": 1.0},
+            "roi": {"x": 10, "y": 20, "w": 30, "h": 40},
+            "roi_stats": {"mean": 100.5, "std": 12.3},
+            "result_path": "results/CXR-010_log_2.png",
+            "created_at": t_sub2,
+        },
+    )
+
+    detail = db.get_case_done_detail(instructor, "CXR-010")
+    assert [r["assignment_id"] for r in detail["reports"]] == ["CXR-010_uid_stuB", "CXR-010_uid_stuA"]
+    assert [lg["id"] for lg in detail["processing_logs"]] == ["log_2", "log_1"]
+    assert detail["processing_logs"][0]["student_name"] == "실습생B"
+
+    with pytest.raises(InvalidState):
+        db.get_case_done_detail(instructor, "CXR-999")
+
+    with pytest.raises(PermissionDenied):
+        db.get_case_done_detail(student_a, "CXR-010")
+        

@@ -94,6 +94,9 @@ class FakeDB:
     def transaction(self):
         return FakeTx()
 
+    def get_all(self, refs):
+        return [ref.get() for ref in refs]
+
 
 def fake_transactional(fn):
     def run(tx, *args, **kwargs):
