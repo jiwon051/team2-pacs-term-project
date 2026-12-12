@@ -135,7 +135,7 @@ LOG = {"algorithm": "median", "params": {"kernel": 5}, "roi": {"x": 1, "y": 2, "
 
 def layouts(app):
     """보기 방식 radio 의 선택지 (처리를 적용했을 때만 있다)."""
-    return [r.options for r in app.radio if "나란히" in r.options]
+    return [list(g.options) for g in app.button_group if "나란히" in g.options]
 
 
 def test_choosing_processing_applies_and_records_it(monkeypatch):
@@ -146,6 +146,7 @@ def test_choosing_processing_applies_and_records_it(monkeypatch):
     app.selectbox[0].set_value("clahe").run()
     assert not app.exception
     assert layouts(app) == [["나란히", "원본", "처리 결과"]]
+    assert next(g for g in app.button_group if "나란히" in g.options).value == "처리 결과"  # 처음에는 한 장
     app.select_slider[0].set_value(3.0).run()
     button(app, "임시 저장").click()
     app.run()
@@ -207,3 +208,14 @@ def test_history_reapply_restores_setting_and_roi(monkeypatch):
     assert app.selectbox[0].value == "median"
     assert app.select_slider[0].value == 5
     assert app.caption[-1].value == "ROI x 1, y 2, w 3, h 4 · 평균 100.0 · 표준편차 0.0 · 기준 Median (kernel 5)"
+
+
+def test_zoom_out_in_mode_group_returns_to_previous_mode(monkeypatch):
+    """모드 묶음의 [축소]는 한 번 넓히는 동작이라 누른 뒤 선택이 바로 전 모드로 돌아간다 (06 5.2)."""
+    app = open_review(monkeypatch, lambda user, aid: opened())
+    modes = next(g for g in app.button_group if "축소" in g.options)
+    assert list(modes.options) == ["확대", "축소", "이동", "ROI 그리기"]
+    modes.set_value("이동").run()
+    next(g for g in app.button_group if "축소" in g.options).set_value("축소").run()
+    assert not app.exception
+    assert next(g for g in app.button_group if "축소" in g.options).value == "이동"
