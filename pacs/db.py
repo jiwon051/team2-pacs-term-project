@@ -1089,6 +1089,61 @@ def list_feedback_done(user: dict) -> list[dict]:
     rows.sort(key=lambda r: (r["commented_at"] is not None, r["commented_at"] or 0), reverse=True)
     return rows
 
+
+@db_function
+def get_case_done_detail(user: dict, case_id: str) -> dict:
+    """S-10 완료 업무의 케이스별 전체 학생 판독 리포트(채점 완료·피드백 완료)와 처리 이력을 돌려준다 (R-25, 03 7장, 06 7.10장)."""
+    check_role(user, ROLE_INSTRUCTOR)
+    case = _get(CASES, case_id)
+    if case is None:
+        raise InvalidState(MSG_NOT_FOUND)
+
+    students = {u["id"]: u.get("name", "") for u in _query(USERS, "role", ROLE_STUDENT)}
+    attempts = _latest_attempts_by_assignment()
+    target_assignments = [
+        a for a in _query(ASSIGNMENTS, "case_id", case_id)
+        if a.get("status") in (GRADED, FEEDBACK_DONE)
+    ]
+    feedbacks = _get_many(FEEDBACK, (a["id"] for a in target_assignments))
+
+    reports: list[dict] = []
+    for a in target_assignments:
+        attempt = attempts.get(a["id"])
+        if attempt is None:
+            continue
+        score = attempt.get("score") or {}
+        fb = feedbacks.get(a["id"]) or {}
+        reports.append({
+            "assignment_id": a["id"],
+            "case_id": case_id,
+            "student_uid": a.get("student_uid", ""),
+            "student_name": students.get(a.get("student_uid"), ""),
+            "status": a.get("status", ""),
+            "label": attempt.get("label"),
+            "label_ok": bool(score.get("label_ok")),
+            "perfect": bool(score.get("perfect")),
+            "submitted_at": attempt.get("submitted_at"),
+            "commented_at": fb.get("created_at"),
+            "is_mock": bool(attempt.get("is_mock")),
+        })
+    reports = _sort_newest(reports, "submitted_at")
+
+    raw_logs = _query(PROCESSING_LOGS, "case_id", case_id)
+    logs = [
+        {
+            **log,
+            "student_name": students.get(log.get("created_by"), ""),
+        }
+        for log in raw_logs
+    ]
+    logs = _sort_newest(logs, "created_at")
+
+    return {
+        "case": case,
+        "reports": reports,
+        "processing_logs": logs,
+    }
+    
     
 # === D 구역 === 과제 열기(배정 -> 판독 중), 임시 저장(draft), 처리 이력(processing_logs)·처리 결과 저장, 비교 실험 케이스 읽기
 # 판독 화면에 돌려주는 케이스 필드. 정답·AI 결과는 넣지 않는다 (03 7장, R-18)
