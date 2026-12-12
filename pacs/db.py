@@ -19,6 +19,7 @@ import functools
 import logging
 from typing import Callable, Optional
 
+import cv2
 import firebase_admin
 from firebase_admin import credentials, firestore
 from google.cloud.firestore_v1.base_query import FieldFilter
@@ -36,6 +37,7 @@ from pacs.config import (
     IN_REVIEW,
     KST,
     LABELS,
+    PROCESSING_VERSION,
     ROLE_INSTRUCTOR,
     ROLE_STUDENT,
     STUDENT_TABS,
@@ -63,9 +65,10 @@ from pacs.status import (
     state_message,
 )
 from pacs.grading import sort_zones
-from pacs.processing import check_settings
+from pacs import storage
+from pacs.processing import apply_processing, check_settings
 from pacs.report import make_attempt, make_roi_stats
-from pacs.roi import check_roi
+from pacs.roi import check_roi, roi_stats
 
 logger = logging.getLogger("pacs.db")
 
@@ -633,7 +636,7 @@ def get_report(user, assignment_id: str) -> dict:
 # === C 구역 === 케이스 등록·번호표(meta/counters), 정답 확정·수정(answer_keys), 피드백 코멘트(feedback), 피드백 대기·완료 업무
 
 
-# === D 구역 === 과제 열기(배정 -> 판독 중), 임시 저장(draft), 처리 이력(processing_logs)
+# === D 구역 === 과제 열기(배정 -> 판독 중), 임시 저장(draft), 처리 이력(processing_logs)·처리 결과 저장
 # 판독 화면에 돌려주는 케이스 필드. 정답·AI 결과는 넣지 않는다 (03 7장, R-18)
 _REVIEW_CASE_FIELDS = ("view_path", "view_position", "width", "height")
 
@@ -730,3 +733,51 @@ def list_processing_logs(user, assignment_id: str) -> list[dict]:
         check_owner(user, assignment)
     logs = _query(PROCESSING_LOGS, "case_id", assignment["case_id"])
     return _sort_newest([r for r in logs if r.get("created_by") == assignment["student_uid"]], "created_at")
+
+
+@db_function
+def save_processing_result(user, assignment_id: str, view_image, algorithm: str, params: dict, roi: dict) -> Optional[str]:
+    """처리 결과 PNG와 처리 이력을 저장하고 이력 ID를 돌려준다. 마지막 저장과 설정이 같으면 None (05 16.2)."""
+    # None 이면 화면이 "같은 설정의 처리 결과가 이미 저장되어 있습니다." 안내를 보여 준다
+    check_role(user, ROLE_STUDENT)
+    assignment = _get(ASSIGNMENTS, assignment_id)
+    if assignment is None:
+        raise InvalidState(MSG_NOT_FOUND)
+    check_save_draft(user, assignment)  # 처리 결과 [저장]도 본인 과제·판독 중일 때만 (03 3장)
+    roi = {k: int(roi[k]) for k in ("x", "y", "w", "h")} if roi else {}
+    if roi:
+        check_roi(roi, view_image.shape[1], view_image.shape[0])
+    result = apply_processing(view_image, algorithm, params)
+
+    logs = list_processing_logs(user, assignment_id)
+    if logs and tuple(logs[0].get(k) for k in ("algorithm", "params", "roi")) == (algorithm, params, roi):
+        return None
+
+    ref = _ref(PROCESSING_LOGS)
+    case_id = assignment["case_id"]
+    ok, png = cv2.imencode(".png", result)
+    if not ok:
+        raise RuntimeError(f"처리 결과를 PNG로 바꾸지 못했습니다: {case_id}")
+    path = storage.save_result_bytes(f"{case_id}_{ref.id}.png", png.tobytes())
+
+    def work(tx):
+        """배정을 다시 읽어 아직 판독 중일 때만 처리 이력을 쓴다."""
+        check_save_draft(user, _get_in_tx(tx, _ref(ASSIGNMENTS, assignment_id)))
+        tx.set(ref, {
+            "case_id": case_id,
+            "created_by": user["uid"],
+            "algorithm": algorithm,
+            "version": PROCESSING_VERSION,
+            "params": dict(params),
+            "roi": roi,
+            "roi_stats": roi_stats(result, roi) if roi else {},
+            "result_path": path,
+            "created_at": SERVER_TIME,
+        })
+
+    try:
+        run_transaction(work)
+    except Exception:
+        storage.delete_result_file(path)  # 기록이 실패하면 방금 저장한 PNG를 지운다 (05 16.1)
+        raise
+    return ref.id

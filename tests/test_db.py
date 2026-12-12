@@ -771,3 +771,127 @@ def test_report_not_found(fake):
         with pytest.raises(InvalidState) as e:
             db.get_report(user, target)
         assert e.value.message == "항목을 찾을 수 없습니다."
+
+
+# --- D: 처리 결과 [저장] (05 16.2, R-10) ---
+CLAHE_PARAMS = {"clip_limit": 2.0, "tile": 8}
+ROI_A = {"x": 10, "y": 10, "w": 20, "h": 20}
+
+
+@pytest.fixture
+def data_dir(monkeypatch, tmp_path):
+    """영상 폴더를 pytest 임시 폴더로 바꾼다."""
+    monkeypatch.setattr(db.storage, "PACS_DATA_DIR", tmp_path)
+    return tmp_path
+
+
+def logs(fake):
+    """저장된 처리 이력 문서를 돌려준다."""
+    return fake.store.get(db.PROCESSING_LOGS, {})
+
+
+def saved_files(data_dir):
+    """results/ 폴더에 있는 파일 이름을 돌려준다."""
+    folder = data_dir / "results"
+    return sorted(p.name for p in folder.iterdir()) if folder.exists() else []
+
+
+def seed_last_log(fake, created_by="sA", params=CLAHE_PARAMS, roi=ROI_A):
+    """같은 케이스의 마지막 처리 이력 하나를 넣는다."""
+    put(fake, db.PROCESSING_LOGS, "old", {"case_id": "CXR-007", "created_by": created_by, "algorithm": "clahe",
+                                           "params": params, "roi": roi, "created_at": at(1)})
+
+
+def test_save_processing_result_writes_png_and_log(fake, data_dir):
+    """결과 PNG가 results/ 에 새로 생기고 처리 이력에 R-10 필드가 모두 남는다. 보기용 영상은 바뀌지 않는다."""
+    seed_review(fake, status=IN_REVIEW)
+    image = np.random.default_rng(1).integers(0, 256, (64, 64), dtype=np.uint8)
+    before = image.copy()
+    log_id = db.save_processing_result(STU_A, "CXR-007_sA", image, "clahe", CLAHE_PARAMS, ROI_A)
+    doc = logs(fake)[log_id]
+    assert doc["result_path"] == f"results/CXR-007_{log_id}.png"
+    assert saved_files(data_dir) == [f"CXR-007_{log_id}.png"]
+    result = db.storage.load_gray_image(doc["result_path"])
+    assert np.array_equal(result, db.apply_processing(image, "clahe", CLAHE_PARAMS))
+    assert doc["roi_stats"] == db.roi_stats(result, ROI_A)  # 처리 결과에서 잰다 (05 9장)
+    assert {k: doc[k] for k in ("case_id", "created_by", "algorithm", "version", "params", "roi")} == {
+        "case_id": "CXR-007", "created_by": "sA", "algorithm": "clahe", "version": db.PROCESSING_VERSION,
+        "params": CLAHE_PARAMS, "roi": ROI_A}
+    assert doc["created_at"] is db.SERVER_TIME
+    assert np.array_equal(image, before)
+
+
+def test_save_processing_result_without_roi(fake, data_dir):
+    """ROI를 그리지 않았으면 roi·roi_stats 가 빈 값이다."""
+    seed_review(fake, status=IN_REVIEW)
+    log_id = db.save_processing_result(STU_A, "CXR-007_sA", VIEW, "median", {"kernel": 3}, {})
+    assert logs(fake)[log_id]["roi"] == {} and logs(fake)[log_id]["roi_stats"] == {}
+
+
+def test_save_processing_result_same_as_last_saves_nothing(fake, data_dir):
+    """05 17장: 마지막 이력 clahe {clip_limit: 2.0, tile: 8}, ROI 같음 -> 저장하지 않는다."""
+    seed_review(fake, status=IN_REVIEW)
+    seed_last_log(fake)
+    assert db.save_processing_result(STU_A, "CXR-007_sA", VIEW, "clahe", {"clip_limit": 2.0, "tile": 8}, ROI_A) is None
+    assert list(logs(fake)) == ["old"] and saved_files(data_dir) == []
+
+
+@pytest.mark.parametrize("params, roi", [
+    ({"clip_limit": 3.0, "tile": 8}, ROI_A),
+    (CLAHE_PARAMS, {"x": 10, "y": 10, "w": 21, "h": 20}),
+    (CLAHE_PARAMS, {}),
+])
+def test_save_processing_result_saves_when_anything_differs(fake, data_dir, params, roi):
+    """파라미터나 ROI 중 하나라도 마지막 이력과 다르면 새로 저장한다."""
+    seed_review(fake, status=IN_REVIEW)
+    seed_last_log(fake)
+    assert db.save_processing_result(STU_A, "CXR-007_sA", VIEW, "clahe", params, roi) is not None
+    assert len(logs(fake)) == 2
+
+
+def test_save_processing_result_ignores_other_students_log(fake, data_dir):
+    """다른 학생의 마지막 이력이 같은 설정이어도 내 것은 저장된다."""
+    seed_review(fake, status=IN_REVIEW)
+    seed_last_log(fake, created_by="sB")
+    assert db.save_processing_result(STU_A, "CXR-007_sA", VIEW, "clahe", CLAHE_PARAMS, ROI_A) is not None
+
+
+@pytest.mark.parametrize("user, status, error", [
+    (STU_A, ASSIGNED, InvalidState),
+    (STU_A, GRADED, InvalidState),
+    (STU_B2, IN_REVIEW, PermissionDenied),
+    (TEACHER, IN_REVIEW, PermissionDenied),
+])
+def test_save_processing_result_rejected_saves_nothing(fake, data_dir, user, status, error):
+    """판독 중이 아니거나, 다른 학생·지도자면 거절되고 파일·기록이 남지 않는다 (03 3장)."""
+    seed_review(fake, status=status)
+    with pytest.raises(error):
+        db.save_processing_result(user, "CXR-007_sA", VIEW, "clahe", CLAHE_PARAMS, ROI_A)
+    assert logs(fake) == {} and saved_files(data_dir) == []
+
+
+@pytest.mark.parametrize("params, roi, message", [
+    ({"clip_limit": 9.0, "tile": 8}, ROI_A, "허용 범위를 벗어난 설정값입니다: clip_limit"),
+    (CLAHE_PARAMS, {"x": 60, "y": 0, "w": 10, "h": 10}, "ROI가 영상 범위를 벗어났습니다."),
+])
+def test_save_processing_result_bad_settings_saves_nothing(fake, data_dir, params, roi, message):
+    """잘못된 설정이나 영상 밖 ROI는 05 9장 문구로 거절되고 아무것도 저장되지 않는다."""
+    seed_review(fake, status=IN_REVIEW)
+    with pytest.raises(ValueError, match=message):
+        db.save_processing_result(STU_A, "CXR-007_sA", VIEW, "clahe", params, roi)
+    assert logs(fake) == {} and saved_files(data_dir) == []
+
+
+def test_save_processing_result_deletes_png_when_log_fails(fake, data_dir, monkeypatch):
+    """처리 이력 저장이 실패하면 방금 저장한 결과 PNG를 지운다 (05 16.2 ③)."""
+    seed_review(fake, status=IN_REVIEW)
+
+    def broken(fn, *args, **kwargs):
+        """트랜잭션이 Firestore 오류로 실패하는 상황."""
+        assert len(saved_files(data_dir)) == 1  # PNG는 기록보다 먼저 저장된다
+        raise RuntimeError("firestore down")
+
+    monkeypatch.setattr(db, "run_transaction", broken)
+    with pytest.raises(RuntimeError):
+        db.save_processing_result(STU_A, "CXR-007_sA", VIEW, "clahe", CLAHE_PARAMS, ROI_A)
+    assert logs(fake) == {} and saved_files(data_dir) == []
