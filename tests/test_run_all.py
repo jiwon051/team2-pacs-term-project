@@ -7,7 +7,7 @@ import numpy as np
 import pytest
 
 from experiments import run_all
-from pacs.config import LABEL_NORMAL, LABEL_PNEUMONIA, PROCESSING_PARAMS
+from pacs.config import ALGO_CLAHE, ALGO_MEDIAN, LABEL_NORMAL, LABEL_PNEUMONIA, PROCESSING_PARAMS
 
 LESION = {"x": 4, "y": 20, "w": 10, "h": 10}
 OTHER = {"x": 50, "y": 20, "w": 10, "h": 10}
@@ -112,8 +112,10 @@ def test_clahe_grid_params_min_default_max():
     ]
 
 
-def test_run_saves_clahe_csv_and_grid_and_skips_empty(tmp_path, capsys):
+def test_run_saves_clahe_csv_and_grid_and_skips_empty(tmp_path, capsys, monkeypatch):
     """채운 CLAHE 만 CSV·그리드를 저장하고, 비어 있는 알고리즘은 건너뛴다."""
+    # 다른 알고리즘 칸이 채워져도 이 테스트가 깨지지 않게 실험 표를 CLAHE + 빈 칸 하나로 고정한다
+    monkeypatch.setattr(run_all, "EXPERIMENTS", {ALGO_CLAHE: run_all.EXPERIMENTS[ALGO_CLAHE], ALGO_MEDIAN: None})
     cases = [_case(), {**_case(), "case_id": "CXR-010", "label": LABEL_NORMAL}]
     assert run_all.run(cases, tmp_path) == ["clahe.csv", "clahe_grid.png"]
     with open(tmp_path / "clahe.csv", encoding="utf-8-sig", newline="") as f:
