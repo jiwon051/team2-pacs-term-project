@@ -115,7 +115,7 @@ def test_clahe_grid_params_min_default_max():
 def test_run_saves_clahe_csv_and_grid_and_skips_empty(tmp_path, capsys):
     """채운 CLAHE 만 CSV·그리드를 저장하고, 비어 있는 알고리즘은 건너뛴다."""
     cases = [_case(), {**_case(), "case_id": "CXR-010", "label": LABEL_NORMAL}]
-    assert run_all.run(cases, tmp_path)[:2] == ["clahe.csv", "clahe_grid.png"]
+    assert run_all.run(cases, tmp_path) == ["clahe.csv", "clahe_grid.png"]
     with open(tmp_path / "clahe.csv", encoding="utf-8-sig", newline="") as f:
         rows = list(csv.DictReader(f))
     assert len(rows) == 2 + 2 * 21 and rows[1]["판단"] == "정상"
@@ -178,9 +178,9 @@ def test_otsu_row_matches_app_functions():
     assert row["음영 ROI 255 비율(%)"] == run_all.round_to(np.mean(lesion == 255) * 100, "0.1")
 
 
-def test_otsu_grid_params_all_blurs():
-    """그리드 파라미터는 blur 전부."""
-    assert run_all.otsu_grid_params() == [{"blur": v} for v in PROCESSING_PARAMS["otsu"]["blur"]["values"]]
+def test_otsu_grid_params():
+    """그리드 파라미터는 blur 0·3·7."""
+    assert run_all.otsu_grid_params() == [{"blur": 0}, {"blur": 3}, {"blur": 7}]
 
 
 def test_run_saves_otsu_csv_and_grid(tmp_path):
@@ -191,4 +191,4 @@ def test_run_saves_otsu_csv_and_grid(tmp_path):
     with open(tmp_path / "otsu.csv", encoding="utf-8-sig", newline="") as f:
         assert len(list(csv.DictReader(f))) == 2 + 2 * 4
     grid = cv2.imread(str(tmp_path / "otsu_grid.png"))
-    assert grid.shape[:2] == (2 * run_all.GRID_CELL, 5 * run_all.GRID_CELL)
+    assert grid.shape[:2] == (2 * run_all.GRID_CELL, 4 * run_all.GRID_CELL)

@@ -257,8 +257,9 @@ def otsu_rows(cases: list[dict]) -> list[dict]:
 
 
 def otsu_grid_params() -> list[dict]:
-    """그리드 파라미터: blur 전부."""
-    return [{"blur": v} for v in PROCESSING_PARAMS[ALGO_OTSU]["blur"]["values"]]
+    """그리드 파라미터: blur 0·3·7."""
+    values = PROCESSING_PARAMS[ALGO_OTSU]["blur"]["values"]
+    return [{"blur": v} for v in (values[0], values[1], values[-1])]
 
 
 # ---------------------------------------------------------------------------
