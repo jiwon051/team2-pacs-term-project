@@ -24,7 +24,7 @@ MSG_NO_DONE = "피드백을 끝낸 판독 리포트가 없습니다."
 MSG_NO_CASES = "등록된 케이스가 없습니다."
 MSG_NO_CASE_REPORTS = "이 케이스에 제출된 판독 리포트가 없습니다."
 MSG_NO_PROCESSING_LOGS = "이 케이스에 저장된 처리 이력이 없습니다."
-REPORT_PAGE = getattr(config, "REPORT_PAGE", "pages/report.py")
+REPORT_PAGE = config.REPORT_PAGE
 
 logger = logging.getLogger(__name__)
 
