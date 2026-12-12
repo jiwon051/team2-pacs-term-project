@@ -895,3 +895,24 @@ def test_save_processing_result_deletes_png_when_log_fails(fake, data_dir, monke
     with pytest.raises(RuntimeError):
         db.save_processing_result(STU_A, "CXR-007_sA", VIEW, "clahe", CLAHE_PARAMS, ROI_A)
     assert logs(fake) == {} and saved_files(data_dir) == []
+
+
+# --- D: 비교 실험 케이스 읽기 (05 7.3) ---
+def test_get_experiment_case_returns_view_and_answer(fake):
+    """지도자 스크립트는 보기용 영상 경로·크기와 정답 판단·박스를 받는다."""
+    seed_review(fake)
+    fake.store[db.ANSWER_KEYS]["CXR-007"]["boxes"] = [{"x": 1, "y": 2, "w": 3, "h": 4}]
+    assert db.get_experiment_case(TEACHER, "CXR-007") == {
+        "case_id": "CXR-007", "view_path": "views/CXR-007.png", "width": 64, "height": 64,
+        "label": "pneumonia", "boxes": [{"x": 1, "y": 2, "w": 3, "h": 4}]}
+
+
+def test_get_experiment_case_rejects_student_and_missing(fake):
+    """실습생은 정답을 볼 수 없고, 정답이 없는 케이스는 "항목을 찾을 수 없습니다."."""
+    seed_review(fake)
+    with pytest.raises(PermissionDenied):
+        db.get_experiment_case(STU_A, "CXR-007")
+    del fake.store[db.ANSWER_KEYS]["CXR-007"]
+    with pytest.raises(InvalidState) as e:
+        db.get_experiment_case(TEACHER, "CXR-007")
+    assert e.value.message == "항목을 찾을 수 없습니다."

@@ -636,7 +636,7 @@ def get_report(user, assignment_id: str) -> dict:
 # === C 구역 === 케이스 등록·번호표(meta/counters), 정답 확정·수정(answer_keys), 피드백 코멘트(feedback), 피드백 대기·완료 업무
 
 
-# === D 구역 === 과제 열기(배정 -> 판독 중), 임시 저장(draft), 처리 이력(processing_logs)·처리 결과 저장
+# === D 구역 === 과제 열기(배정 -> 판독 중), 임시 저장(draft), 처리 이력(processing_logs)·처리 결과 저장, 비교 실험 케이스 읽기
 # 판독 화면에 돌려주는 케이스 필드. 정답·AI 결과는 넣지 않는다 (03 7장, R-18)
 _REVIEW_CASE_FIELDS = ("view_path", "view_position", "width", "height")
 
@@ -781,3 +781,18 @@ def save_processing_result(user, assignment_id: str, view_image, algorithm: str,
         storage.delete_result_file(path)  # 기록이 실패하면 방금 저장한 PNG를 지운다 (05 16.1)
         raise
     return ref.id
+
+
+@db_function
+def get_experiment_case(user, case_id: str) -> dict:
+    """비교 실험용으로 케이스의 보기용 영상 경로·크기와 정답 판단·박스를 돌려준다 (05 7.3, 지도자만)."""
+    check_role(user, ROLE_INSTRUCTOR)
+    case, answer = _get(CASES, case_id), _get(ANSWER_KEYS, case_id)
+    if case is None or answer is None:
+        raise InvalidState(MSG_NOT_FOUND)
+    return {
+        "case_id": case_id,
+        **{k: case.get(k) for k in ("view_path", "width", "height")},
+        "label": answer["label"],
+        "boxes": answer.get("boxes") or [],
+    }
