@@ -40,6 +40,7 @@ from pacs.config import (
     PROCESSING_VERSION,
     ROLE_INSTRUCTOR,
     ROLE_STUDENT,
+    ROLES,
     STUDENT_TABS,
     TAB_FEEDBACK,
     TAB_GRADED,
@@ -205,6 +206,30 @@ def _set_status(tx, user: dict, ref, current: Optional[dict], to_status: str, fi
 def get_user(uid: str) -> Optional[dict]:
     """로그인할 때 본인 uid의 users 문서를 읽는다. 없으면 None (요청 사용자 검사 없음, 03 8장)."""
     return _get(USERS, uid)
+
+
+@db_function
+def save_user(user, uid: str, name: str, email: str, role: str) -> None:
+    """시드에서 계정의 users/{uid} 문서(name·email·role)를 쓴다. 앱 화면에서는 부르지 않는다 (R-26)."""
+    check_role(user, ROLE_INSTRUCTOR)
+    if role not in ROLES:
+        raise ValueError(f"역할 코드가 아닙니다: {role}")
+    run_transaction(lambda tx: tx.set(_ref(USERS, uid), {"name": name, "email": email, "role": role}))
+
+
+@db_function
+def mark_mock_attempt(user, attempt_id: str) -> None:
+    """시드가 제출한 판독 리포트를 모의 데이터(is_mock = 참)로 표시한다 (02 11장)."""
+    check_role(user, ROLE_INSTRUCTOR)
+
+    def work(tx):
+        """판독 리포트가 있는지 다시 확인하고 is_mock 만 바꾼다."""
+        ref = _ref(ATTEMPTS, attempt_id)
+        if _get_in_tx(tx, ref) is None:
+            raise InvalidState(MSG_NOT_FOUND)
+        tx.update(ref, {"is_mock": True})
+
+    run_transaction(work)
 
 
 # ai_results 문서에 저장하는 필드 (02 데이터 명세서 1.10, history 제외)
