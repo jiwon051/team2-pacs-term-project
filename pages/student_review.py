@@ -15,6 +15,7 @@ from pacs.config import (
     ALGORITHMS,
     FEEDBACK_DONE,
     GRADED,
+    HOME_PAGES,
     LABEL_NAMES,
     LABELS,
     PROCESSING_PARAMS,
@@ -35,6 +36,7 @@ TITLE = "판독 · {case_id}"
 MSG_DRAFT_SAVED = "임시 저장했습니다."
 CONFIRM_SUBMIT = "제출하면 수정할 수 없습니다. 제출할까요?"
 BASELINE = "원본"
+PROCESSED = "처리됨: {setting}"  # 05 7.1 처리 영상 위 라벨
 NO_PROCESSING = "없음"
 MSG_RESULT_SAVED = "처리 결과를 저장했습니다."
 MSG_RESULT_SAME = "같은 설정의 처리 결과가 이미 저장되어 있습니다."
@@ -127,6 +129,7 @@ def confirm_submit(user: dict, aid: str, image: np.ndarray) -> None:
             logger.error("student_review.submit aid=%s %s(%s)", aid, type(e).__name__, e)
             st.error(MSG_LOAD_FAILED)
             return
+        st.session_state.pop(_key(aid, "opened"), None)  # 다시 열면 제출된 상태를 새로 읽게 한다 (06 8.2)
         st.switch_page(REPORT_PAGE, query_params={"assignment": aid})
 
 
@@ -266,7 +269,7 @@ def viewer_panel(aid: str, case: dict, image: np.ndarray, setting: dict) -> None
     shown = apply_processing(image, setting["algorithm"], setting["params"]) if setting else image
     render_viewer(shown, "s03_viewer", case_id=case["id"], projection=case.get("view_position") or "",
                   draw="ROI", on_draw=on_draw, on_reset=on_reset, roi=roi or None,
-                  process_label=setting_text(setting) if setting else None, original=image if setting else None)
+                  process_label=PROCESSED.format(setting=setting_text(setting)) if setting else None, original=image if setting else None)
     if st.session_state.get(error_key):
         st.error(st.session_state[error_key])
     if roi:
@@ -292,6 +295,7 @@ def main() -> None:
         image = storage.load_gray_image(case["view_path"])
     except (PermissionDenied, InvalidState) as e:
         st.error(e.message)
+        st.page_link(HOME_PAGES[ROLE_STUDENT], label="목록으로", icon=":material/arrow_back:")  # 06 4.7
         return
     except Exception as e:  # 오류 내용은 로그에만
         logger.error("student_review.main uid=%s %s(%s)", user.get("uid"), type(e).__name__, e)

@@ -91,6 +91,7 @@ def test_rejected_open_shows_message(monkeypatch, error, message):
 
     app = open_review(monkeypatch, rejected)
     assert app.error[0].value == message
+    assert [p.proto.label for p in app.get("page_link")] == ["목록으로"]  # 06 4.7
 
 
 def test_save_draft_sends_inputs(monkeypatch):
@@ -126,6 +127,7 @@ def test_submit_confirm_saves_then_submits(monkeypatch):
     app.run()
     assert [c[0] for c in calls] == ["save", "submit"]
     assert calls[1] == ("submit", AID, (64, 64))
+    assert f"s03_{AID}_opened" not in app.session_state  # 다시 열면 제출된 상태를 새로 읽는다 (06 8.2)
 
 
 # --- 2단계: 영상 처리·처리 결과 저장·처리 이력 (06 5.6·8.4, R-10·R-11) ---
@@ -219,3 +221,13 @@ def test_zoom_out_in_mode_group_returns_to_previous_mode(monkeypatch):
     next(g for g in app.button_group if "축소" in g.options).set_value("축소").run()
     assert not app.exception
     assert next(g for g in app.button_group if "축소" in g.options).value == "이동"
+
+
+def test_processed_label_has_prefix(monkeypatch):
+    """처리 영상 귀퉁이 라벨은 "처리됨: " 으로 시작한다 (05 7.1, 06 5.4)."""
+    from ui import viewer
+    labels = []
+    monkeypatch.setattr(viewer, "render_viewer", lambda image, key, **kw: labels.append(kw.get("process_label")))
+    app = open_review(monkeypatch, lambda user, aid: opened())
+    app.selectbox[0].set_value("clahe").run()
+    assert labels[0] is None and labels[-1] == "처리됨: CLAHE (clip_limit 2.0, tile 8)"
