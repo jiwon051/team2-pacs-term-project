@@ -13,6 +13,8 @@
 # 4. 조회는 _query 로 조건 하나로만 한다. 정렬·나머지 걸러내기는 Python에서 한다 (복합 인덱스 금지).
 # 5. 밑줄(_)로 시작하는 함수는 이 파일 안에서만 쓴다. 권한 검사를 하지 않으므로 화면에서 부르지 않는다.
 # 6. 각자 자기 기능의 데이터 함수는 아래 자기 구역에만 쓴다.
+
+
 from __future__ import annotations
 
 import functools
@@ -24,18 +26,21 @@ import firebase_admin
 from firebase_admin import credentials, firestore
 from google.cloud.firestore_v1.base_query import FieldFilter
 
-from pacs.ai_model import apply_threshold
+from pacs.ai_model import apply_threshold, run_inference
 from pacs.config import (
     AI_DONE,
     ANSWER_FILTER_NONE,
     ASSIGNED,
     CANCELLED,
     CASE_PENDING_ANSWER,
+    CASE_READY,
     FEEDBACK_DONE,
     FIREBASE_CREDENTIALS,
     GRADED,
     IN_REVIEW,
     KST,
+    LABEL_NORMAL,
+    LABEL_PNEUMONIA,
     LABELS,
     PROCESSING_VERSION,
     ROLE_INSTRUCTOR,
@@ -45,11 +50,18 @@ from pacs.config import (
     TAB_FEEDBACK,
     TAB_GRADED,
     TAB_UNREAD,
+    ZONE_NAMES,
     ZONES,
 )
+from pacs.dicom_io import DicomValidationError, read_dicom
+from pacs.grading import boxes_zones, sort_zones
+from pacs.processing import apply_processing, check_settings
+from pacs.report import make_attempt, make_roi_stats
+from pacs.roi import check_roi, roi_stats, round_half_up
 from pacs.status import (
     MSG_ALREADY_ASSIGNED,
     MSG_ANSWER_LOCKED,
+    MSG_EMPTY_COMMENT,
     MSG_MISSING_BOX,
     MSG_MISSING_LABEL,
     MSG_NOT_FOUND,
@@ -61,6 +73,7 @@ from pacs.status import (
     check_cancel,
     check_confirm_answer,
     check_edit_answer,
+    check_feedback,
     check_open,
     check_owner,
     check_role,
@@ -71,11 +84,8 @@ from pacs.status import (
     make_history,
     state_message,
 )
-from pacs.grading import sort_zones
 from pacs import storage
-from pacs.processing import apply_processing, check_settings
-from pacs.report import make_attempt, make_roi_stats
-from pacs.roi import check_roi, roi_stats
+from pacs.storage import delete_case_files, save_case_files
 
 logger = logging.getLogger("pacs.db")
 
@@ -665,18 +675,6 @@ def get_report(user, assignment_id: str) -> dict:
 
 
 # === C 구역 === 케이스 등록·번호표(meta/counters), 정답 확정·수정(answer_keys), 피드백 코멘트(feedback), 피드백 대기·완료 업무
-from pacs.ai_model import run_inference
-from pacs.config import (
-    CASE_READY,
-    LABEL_NORMAL,
-    LABEL_PNEUMONIA,
-    ZONE_NAMES,
-)
-from pacs.dicom_io import DicomValidationError, read_dicom
-from pacs.grading import boxes_zones, sort_zones
-from pacs.roi import round_half_up
-from pacs.storage import delete_case_files, save_case_files
-
 MSG_DUPLICATE_CASE = "이미 등록된 영상입니다: {case_id}"
 
 
@@ -955,6 +953,143 @@ def update_answer_key(
     return run_transaction(work)
 
 
+@db_function
+def save_feedback(user: dict, assignment_id: str, comment: str) -> dict:
+    """피드백 코멘트를 저장하거나 수정한다. 채점 완료면 피드백 완료로 전환하고, 이미 완료면 수정 이력을 남긴다 (03 12장, 05 10.4장)."""
+    check_role(user, ROLE_INSTRUCTOR)
+    clean_comment = (comment or "").strip()
+
+    def work(tx):
+        """트랜잭션 안에서 배정 상태를 확인하고 피드백 저장·수정과 상태 전환을 함께 기록한다."""
+        assignment_ref = _ref(ASSIGNMENTS, assignment_id)
+        assignment = _get_in_tx(tx, assignment_ref)
+        if assignment is None:
+            raise InvalidState(MSG_NOT_FOUND)
+
+        transition = check_feedback(user, assignment, comment)
+        feedback_ref = _ref(FEEDBACK, assignment_id)
+        current = _get_in_tx(tx, feedback_ref)
+
+        if transition is not None:
+            feedback_doc = {
+                "comment": clean_comment,
+                "author": user["uid"],
+                "created_at": SERVER_TIME,
+                "history": [],
+            }
+            tx.set(feedback_ref, feedback_doc)
+            _set_status(tx, user, assignment_ref, assignment, FEEDBACK_DONE, {"updated_at": SERVER_TIME})
+            return {"id": assignment_id, **feedback_doc}
+
+        history = list(current.get("history") or []) if current else []
+        if current is not None:
+            history.append({
+                "comment": current.get("comment", ""),
+                "at": current.get("created_at"),
+            })
+
+        updated_doc = {
+            "comment": clean_comment,
+            "author": user["uid"],
+            "created_at": SERVER_TIME,
+            "history": history,
+        }
+        tx.set(feedback_ref, updated_doc)
+        tx.update(assignment_ref, {"updated_at": SERVER_TIME})
+        return {"id": assignment_id, **updated_doc}
+
+    return run_transaction(work)
+
+
+@db_function
+def get_feedback(user: dict, assignment_id: str) -> Optional[dict]:
+    """피드백 코멘트를 읽는다. 실습생에게는 수정 이력(history)을 제외하고 돌려준다 (03 7장)."""
+    check_role(user, ROLE_INSTRUCTOR, ROLE_STUDENT)
+    assignment = _get(ASSIGNMENTS, assignment_id)
+    if assignment is None:
+        raise InvalidState(MSG_NOT_FOUND)
+    if user["role"] == ROLE_STUDENT:
+        check_owner(user, assignment)
+        if assignment.get("status") != FEEDBACK_DONE:
+            return None
+
+    doc = _get(FEEDBACK, assignment_id)
+    if doc is not None and user["role"] == ROLE_STUDENT:
+        doc.pop("history", None)
+    return doc
+
+
+def _latest_attempts_by_assignment() -> dict[str, dict]:
+    """배정 ID별 최신 판독 리포트(attempts) 맵을 만든다."""
+    latest: dict[str, dict] = {}
+    for item in _all(ATTEMPTS):
+        aid = item.get("assignment_id")
+        if not aid:
+            continue
+        prev = latest.get(aid)
+        if prev is None or item.get("attempt_no", 0) >= prev.get("attempt_no", 0):
+            latest[aid] = item
+    return latest
+
+
+@db_function
+def list_feedback_pending(user: dict) -> list[dict]:
+    """S-09 피드백 대기 목록(채점 완료 배정)을 제출 시각 최신순으로 돌려준다 (06 7.9장)."""
+    check_role(user, ROLE_INSTRUCTOR)
+    students = {u["id"]: u.get("name", "") for u in _query(USERS, "role", ROLE_STUDENT)}
+    attempts = _latest_attempts_by_assignment()
+
+    rows: list[dict] = []
+    for a in _query(ASSIGNMENTS, "status", GRADED):
+        attempt = attempts.get(a["id"])
+        if attempt is None:
+            continue
+        score = attempt.get("score") or {}
+        rows.append({
+            "assignment_id": a["id"],
+            "case_id": a.get("case_id", ""),
+            "student_uid": a.get("student_uid", ""),
+            "student_name": students.get(a.get("student_uid"), ""),
+            "submitted_at": attempt.get("submitted_at"),
+            "label_ok": bool(score.get("label_ok")),
+            "perfect": bool(score.get("perfect")),
+            "is_mock": bool(attempt.get("is_mock")),
+        })
+
+    rows.sort(key=lambda r: (r["submitted_at"] is not None, r["submitted_at"] or 0), reverse=True)
+    return rows
+
+
+@db_function
+def list_feedback_done(user: dict) -> list[dict]:
+    """S-10 완료 업무 목록(피드백 완료 배정)을 코멘트 시각 최신순으로 돌려준다 (06 7.10장)."""
+    check_role(user, ROLE_INSTRUCTOR)
+    students = {u["id"]: u.get("name", "") for u in _query(USERS, "role", ROLE_STUDENT)}
+    attempts = _latest_attempts_by_assignment()
+    feedbacks = {f["id"]: f for f in _all(FEEDBACK)}
+
+    rows: list[dict] = []
+    for a in _query(ASSIGNMENTS, "status", FEEDBACK_DONE):
+        attempt = attempts.get(a["id"])
+        if attempt is None:
+            continue
+        fb = feedbacks.get(a["id"]) or {}
+        score = attempt.get("score") or {}
+        rows.append({
+            "assignment_id": a["id"],
+            "case_id": a.get("case_id", ""),
+            "student_uid": a.get("student_uid", ""),
+            "student_name": students.get(a.get("student_uid"), ""),
+            "submitted_at": attempt.get("submitted_at"),
+            "commented_at": fb.get("created_at"),
+            "perfect": bool(score.get("perfect")),
+            "is_mock": bool(attempt.get("is_mock")),
+        })
+
+    rows.sort(key=lambda r: (r["commented_at"] is not None, r["commented_at"] or 0), reverse=True)
+    return rows
+
+    
 # === D 구역 === 과제 열기(배정 -> 판독 중), 임시 저장(draft), 처리 이력(processing_logs)·처리 결과 저장, 비교 실험 케이스 읽기
 # 판독 화면에 돌려주는 케이스 필드. 정답·AI 결과는 넣지 않는다 (03 7장, R-18)
 _REVIEW_CASE_FIELDS = ("view_path", "view_position", "width", "height")
