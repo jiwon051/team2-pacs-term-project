@@ -156,6 +156,15 @@ PROCESSING_PARAMS = {
 # 처리 함수 버전 (processing_logs.version). 함수 동작을 고치면 올린다.
 PROCESSING_VERSION = "1.0"
 
+# 알고리즘 비교 실험 (계산·처리 규칙 7.3). 저장소 맨 위 기준 경로
+EXPERIMENT_CASES_FILE = "experiments/cases.txt"  # 비교 대상 영상 6장과 정상 사진 고정 ROI
+EXPERIMENT_RESULTS_DIR = "experiments/results"   # 결과 CSV·비교 그리드 PNG
+# Canny 실험 조합: (low, high) × sigma. CLAHE·Median·Otsu 는 PROCESSING_PARAMS 허용 값을 그대로 쓴다
+EXPERIMENT_CANNY_PARAMS = {
+    "thresholds": ((25, 75), (50, 150), (100, 200)),
+    "sigmas": (0.0, 1.0, 2.0),
+}
+
 # ---------------------------------------------------------------------------
 # 업로드 (계산·처리 규칙 2장)
 # ---------------------------------------------------------------------------
