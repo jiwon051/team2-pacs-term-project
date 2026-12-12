@@ -147,3 +147,59 @@ def test_cnr_uses_unrounded_stats():
     pixels = image[20:30, 50:60].astype(float)
     exact = run_all.round_to(abs(133 - pixels.mean()) / pixels.std(), "0.01")
     assert run_all.cnr(image, LESION, OTHER) == exact == 2.43  # 반올림한 값으로는 32.2 / 13.2 = 2.44
+
+
+# --- Median (A) ---
+@pytest.mark.parametrize("height, width, count", [(4, 4, 12), (2, 2, 4), (1, 5, 5)])
+def test_border_mask_counts_each_edge_pixel_once(height, width, count):
+    """테두리 마스크는 안쪽 가장자리 1픽셀 줄이고, 모서리를 두 번 세지 않는다."""
+    mask = run_all.border_mask(height, width)
+    assert mask.shape == (height, width) and int(mask.sum()) == count
+
+
+def test_edge_sobel_mean_on_step_edge():
+    """왼쪽 0·오른쪽 100 계단에서 ROI (10, 10, 4, 4) 의 왼쪽 변 4픽셀만 gx = 4 × 100 = 400 → 1600 ÷ 12 = 133.33."""
+    image = np.zeros((32, 32), dtype=np.uint8)
+    image[:, 10:] = 100
+    roi = {"x": 10, "y": 10, "w": 4, "h": 4}
+    assert run_all.edge_sobel_mean(image, roi) == 133.33  # 네 변을 이어 붙여 모서리를 두 번 세면 2400 ÷ 16 = 150.0
+    # ROI 만 잘라 계산하면 잘린 영상에 계단이 없어 0 이 되므로, 영상 전체에서 계산했는지도 확인된다
+    assert run_all.edge_sobel_mean(image[10:14, 10:14].copy(), {"x": 0, "y": 0, "w": 4, "h": 4}) == 0.0
+
+
+def test_median_rows_baseline_first_then_kernels():
+    """기준선 줄이 맨 앞, 그 뒤로 kernel 3·5·7 줄이 붙고 열은 공통 열 + Median 보조 지표 2개."""
+    rows = run_all.median_rows([_case()])
+    assert len(rows) == 1 + 3
+    assert list(rows[0]) == ["케이스 ID", "판단", "파라미터", "CNR", "반대편 ROI 표준편차", "음영 ROI 테두리 Sobel 평균"]
+    assert [r["파라미터"] for r in rows] == ["원본", "kernel=3", "kernel=5", "kernel=7"]
+    assert rows[0]["CNR"] == 3.0 and rows[0]["반대편 ROI 표준편차"] == 10.0
+    assert rows[0]["음영 ROI 테두리 Sobel 평균"] == run_all.edge_sobel_mean(_image(), LESION)  # 기준선도 원본으로 계산
+
+
+def test_median_row_matches_app_functions():
+    """Median 줄의 값은 앱과 같은 apply_processing·roi_stats 와 실험 함수로 계산한 값이다."""
+    image = np.random.default_rng(5).integers(0, 256, (64, 64), dtype=np.uint8)
+    row = run_all.median_rows([_case(image)])[2]  # kernel 5 (두 번째)
+    result = run_all.apply_processing(image, "median", {"kernel": 5})
+    assert row["파라미터"] == "kernel=5"
+    assert row["CNR"] == run_all.show(run_all.cnr(result, LESION, OTHER))
+    assert row["반대편 ROI 표준편차"] == run_all.roi_stats(result, OTHER)["std"]
+    assert row["음영 ROI 테두리 Sobel 평균"] == run_all.edge_sobel_mean(result, LESION)
+
+
+def test_median_grid_params_all_kernels():
+    """대표 파라미터는 kernel 값 전부 (05 7.3)."""
+    assert run_all.median_grid_params() == [{"kernel": 3}, {"kernel": 5}, {"kernel": 7}]
+
+
+def test_run_saves_median_csv_and_grid(tmp_path, monkeypatch):
+    """Median 칸은 median.csv (기준선 + 영상 × 3줄) 와 2행 × (원본 + 대표 3) 그리드를 저장한다."""
+    monkeypatch.setattr(run_all, "EXPERIMENTS", {ALGO_MEDIAN: run_all.EXPERIMENTS[ALGO_MEDIAN]})
+    cases = [_case(), {**_case(), "case_id": "CXR-010", "label": LABEL_NORMAL}]
+    assert run_all.run(cases, tmp_path) == ["median.csv", "median_grid.png"]
+    with open(tmp_path / "median.csv", encoding="utf-8-sig", newline="") as f:
+        rows = list(csv.DictReader(f))
+    assert len(rows) == 2 + 2 * 3 and rows[1]["판단"] == "정상"
+    grid = cv2.imread(str(tmp_path / "median_grid.png"))
+    assert grid.shape[:2] == (2 * run_all.GRID_CELL, 4 * run_all.GRID_CELL)
