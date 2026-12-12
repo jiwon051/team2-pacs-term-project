@@ -6,6 +6,7 @@ S-03 판독, S-04 판독 리포트, S-08 정답 입력이 함께 쓴다. 영상�
 
 from __future__ import annotations
 
+from decimal import ROUND_HALF_UP, Decimal
 from typing import Callable, Sequence
 
 import numpy as np
@@ -113,6 +114,11 @@ def _add_zones(fig: go.Figure, width: int, height: int, checked_zones: Sequence[
         )
 
 
+def _conf_text(conf: float) -> str:
+    """AI 확신도를 0.5에서 올려 소수 둘째 자리 글자로 만든다 (05 3.2, 06 5.5 `AI 0.72`)."""
+    return f"AI {Decimal(repr(float(conf))).quantize(Decimal('0.01'), rounding=ROUND_HALF_UP)}"
+
+
 def _corner(fig: go.Figure, text: str, x: float, y: float, xanchor: str, yanchor: str) -> None:
     """영상 귀퉁이에 고정되는 밝은 회색 작은 글씨를 쓴다 (확대·이동해도 제자리, 영상 칸 기준)."""
     fig.add_annotation(
@@ -141,7 +147,7 @@ def build_figure(
     fig.update_coloraxes(showscale=False)
     x0, x1, y0, y1 = view
     fig.update_layout(
-        dragmode="select", margin={"l": 0, "r": 0, "t": 0, "b": 0}, height=config.VIEWER_HEIGHT,
+        dragmode="select", selectdirection="d", margin={"l": 0, "r": 0, "t": 0, "b": 0}, height=config.VIEWER_HEIGHT,
         xaxis={"range": [x0, x1], "visible": False, "constrain": "domain"},
         yaxis={"range": [y1, y0], "visible": False, "scaleanchor": "x", "constrain": "domain"},
     )
@@ -149,7 +155,7 @@ def build_figure(
     for box in answer_boxes or []:
         _add_box(fig, box, config.OVERLAY_ANSWER)
     for box in ai_boxes or []:
-        _add_box(fig, box, config.OVERLAY_AI, f"AI {box['conf']:.2f}")
+        _add_box(fig, box, config.OVERLAY_AI, _conf_text(box["conf"]))
     if roi is not None:
         _add_box(fig, roi, config.OVERLAY_ROI)
     _corner(fig, f"{case_id} / {projection}", 0.01, 0.99, "left", "top")
@@ -162,6 +168,7 @@ def build_figure(
 def _legend(answer_boxes, ai_boxes, roi, can_draw_roi: bool, checked_zones=None, zone_grid: bool = False) -> str:
     """영상 아래 범례 한 줄 (색과 선 모양을 함께 적는다)."""
     def item(style: dict, text: str) -> str:
+        """범례 한 칸을 그 표시의 색 글자로 만든다."""
         return f'<span style="color:{style["color"]}">{text}</span>'
 
     items = []
@@ -201,22 +208,27 @@ def render_viewer(
 
     draw: 그리기 모드 이름 ("ROI" 또는 "박스"). None이면 [확대 / 이동]만 둔다.
     on_draw: 박스를 그리면 원본 픽셀 정수 {x, y, w, h}로 불린다 (범위 검사는 부르는 쪽 몫). 부른 뒤 화면을 다시 그린다.
+        다시 그리면 on_draw 안에서 띄운 문구는 사라지므로, 검사 결과·오류 문구는 session_state에 남겨 두고 화면에서 보여 준다.
+        on_draw는 예외를 밖으로 던지지 않는다 (던지면 같은 선택으로 다시 불린다).
     on_reset: [화면 초기화]를 누르면 불린다 (처리 해제는 부르는 쪽 몫).
     answer_boxes·ai_boxes: None이면 그 표시를 쓰지 않는 화면, 목록이면 그린다 (AI 박스는 conf 필요).
+        AI 박스는 부르는 쪽이 임계값 이상만 걸러서 준다 (06 5.5, 05 12장).
     checked_zones·zone_grid: S-04에서 내가 체크한 구역 코드 목록과 구역 경계선 표시 여부.
     """
     height, width = image.shape[:2]
     view_key, shape_key, draw_key = f"{key}_view", f"{key}_shape", f"{key}_draws"
-    if st.session_state.get(shape_key) != (width, height):  # 처음이거나 다른 영상이면 전체 보기
-        st.session_state[shape_key] = (width, height)
+    if st.session_state.get(shape_key) != (case_id, width, height):  # 처음이거나 다른 케이스·영상이면 전체 보기
+        st.session_state[shape_key] = (case_id, width, height)
         st.session_state[view_key] = full_view(width, height)
         st.session_state[draw_key] = 0
     view: View = st.session_state[view_key]
 
     def _set_view(new_view: View) -> None:
+        """보이는 범위를 바꾼다 (버튼 콜백용)."""
         st.session_state[view_key] = new_view
 
     def _reset() -> None:
+        """전체 보기로 돌리고 부르는 쪽의 초기화(처리 해제)를 부른다."""
         _set_view(full_view(width, height))
         if on_reset:
             on_reset()
@@ -250,8 +262,7 @@ def render_viewer(
         config={"displayModeBar": False},  # Plotly 도구 막대를 통째로 숨긴다 (귀퉁이 글자를 가리지 않게)
     )
     legend = _legend(answer_boxes, ai_boxes, roi, draw == "ROI", checked_zones, zone_grid)
-    if legend:
-        st.markdown(legend, unsafe_allow_html=True)
+    st.markdown(legend or "&nbsp;", unsafe_allow_html=True)  # 06 5.5: 범례 줄은 항상 둔다
 
     boxes = event["selection"]["box"]
     if not boxes:

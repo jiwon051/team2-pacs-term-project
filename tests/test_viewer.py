@@ -75,6 +75,7 @@ def test_zoom_out_never_wider_than_image():
 
 
 def _fig(**kwargs):
+    """1024×1024 검은 영상을 전체 보기로 그린 그림을 만든다."""
     image = np.zeros((H, W), dtype=np.uint8)
     return viewer.build_figure(image, viewer.full_view(W, H), case_id="CXR-007", projection="PA", **kwargs)
 
@@ -87,6 +88,7 @@ def test_figure_axes_follow_view_with_y_reversed():
     assert tuple(fig.layout.xaxis.range) == (100.0, 300.0)
     assert tuple(fig.layout.yaxis.range) == (400.0, 200.0)
     assert fig.layout.dragmode == "select"
+    assert fig.layout.selectdirection == "d"  # 거의 가로로 끌어도 축 전체 띠로 바뀌지 않게
 
 
 def test_figure_corner_texts():
@@ -115,6 +117,12 @@ def test_figure_overlay_styles_and_edges():
     assert (ai.line.color, ai.line.dash) == ("#F97316", "dash")
     assert (roi.line.color, roi.line.dash) == ("#FACC15", "solid")
     assert "AI 0.72" in [a.text for a in fig.layout.annotations]
+
+
+@pytest.mark.parametrize("conf, text", [(0.716, "AI 0.72"), (0.715, "AI 0.72"), (0.125, "AI 0.13"), (0.7, "AI 0.70")])
+def test_ai_conf_rounds_half_up(conf, text):
+    """AI 확신도는 0.5에서 올려 소수 둘째 자리로 쓴다 (05 3.2, 기본 round와 다름)."""
+    assert viewer._conf_text(conf) == text
 
 
 def test_figure_checked_zones_fill_cells():
