@@ -572,6 +572,148 @@ def test_submit_bad_roi_saves_nothing(fake):
 
 
 # ---------------------------------------------------------------------------
+# === D 구역 === 과제 열기·임시 저장·처리 이력
+# ---------------------------------------------------------------------------
+STU_B2 = {"uid": "sB", "name": "실습생B", "role": "student"}
+CASE_007 = {"status": CASE_READY, "view_path": "views/CXR-007.png", "view_position": "PA",
+            "width": 64, "height": 64, "age": 58, "sex": "M", "source_id": "rsna-1"}
+
+
+def seed_review(fake, status=ASSIGNED, draft=None):
+    """케이스와 실습생A의 배정 하나, 정답·AI 결과를 넣는다."""
+    put(fake, db.CASES, "CXR-007", CASE_007)
+    put(fake, db.ASSIGNMENTS, "CXR-007_sA",
+        {"case_id": "CXR-007", "student_uid": "sA", "status": status, "draft": draft or {}})
+    put(fake, db.ANSWER_KEYS, "CXR-007", {"label": "pneumonia", "zones": ["RM"], "locked": False})
+    put(fake, db.AI_RESULTS, "CXR-007", {"boxes": [{"x": 1, "y": 1, "w": 5, "h": 5, "conf": 0.9}]})
+
+
+def test_open_assignment_moves_to_in_review_with_history(fake):
+    """처음 열면 배정 -> 판독 중으로 바뀌고 상태 변경 이력이 같이 남는다."""
+    seed_review(fake)
+    opened = db.open_assignment(STU_A, "CXR-007_sA")
+    assert opened["status"] == IN_REVIEW
+    assert fake.store[db.ASSIGNMENTS]["CXR-007_sA"]["status"] == IN_REVIEW
+    assert [(h["from_status"], h["to_status"]) for h in history(fake)] == [(ASSIGNED, IN_REVIEW)]
+
+
+def test_open_assignment_returns_only_review_fields(fake):
+    """케이스는 보기용 영상·방향·크기만 돌려주고 정답·AI 결과·개인 정보는 돌려주지 않는다 (R-18)."""
+    seed_review(fake)
+    opened = db.open_assignment(STU_A, "CXR-007_sA")
+    assert opened["case"] == {"id": "CXR-007", "view_path": "views/CXR-007.png",
+                              "view_position": "PA", "width": 64, "height": 64}
+    assert set(opened) == {"assignment_id", "status", "case", "draft"}
+
+
+def test_open_assignment_again_loads_draft_without_new_history(fake):
+    """판독 중에 다시 열면 상태는 그대로이고 임시 저장 내용을 불러온다."""
+    seed_review(fake, status=IN_REVIEW, draft={"label": "normal", "zones": [], "memo": "m"})
+    opened = db.open_assignment(STU_A, "CXR-007_sA")
+    assert opened["status"] == IN_REVIEW and opened["draft"]["memo"] == "m"
+    assert history(fake) == []
+
+
+def test_open_assignment_after_submit_returns_status(fake):
+    """채점 완료된 배정은 상태만 그대로 돌려준다 (화면이 "이미 제출된 과제입니다." 표시)."""
+    seed_review(fake, status=GRADED)
+    assert db.open_assignment(STU_A, "CXR-007_sA")["status"] == GRADED
+    assert history(fake) == []
+
+
+@pytest.mark.parametrize("user, status", [(STU_B2, ASSIGNED), (STU_A, CANCELLED), (TEACHER, ASSIGNED)])
+def test_open_assignment_rejects_other_student_cancelled_or_teacher(fake, user, status):
+    """다른 학생·취소된 배정·지도자는 "이 작업을 할 권한이 없습니다." 로 거절한다 (06 8.2)."""
+    seed_review(fake, status=status)
+    with pytest.raises(PermissionDenied) as e:
+        db.open_assignment(user, "CXR-007_sA")
+    assert e.value.message == "이 작업을 할 권한이 없습니다."
+    assert fake.store[db.ASSIGNMENTS]["CXR-007_sA"]["status"] == status and history(fake) == []
+
+
+def test_open_assignment_missing(fake):
+    """없는 배정 ID는 "항목을 찾을 수 없습니다." 로 거절한다."""
+    with pytest.raises(InvalidState) as e:
+        db.open_assignment(STU_A, "CXR-999_sA")
+    assert e.value.message == "항목을 찾을 수 없습니다."
+
+
+GOOD_DRAFT = {"label": "pneumonia", "zones": ["LL", "RM", "RM"], "memo": "우중엽 음영",
+              "processing": [{"algorithm": "clahe", "params": {"clip_limit": 2.0, "tile": 8}}],
+              "roi": {"x": np.int64(10), "y": 20, "w": 30, "h": 20},
+              "roi_source": {"algorithm": "clahe", "params": {"clip_limit": 2.0, "tile": 8}}}
+
+
+def test_save_draft_overwrites_draft(fake):
+    """임시 저장은 02 5장 필드로 덮어쓰고, 구역은 RU…LL 순서로 정리하고, ROI는 파이썬 정수로 저장한다."""
+    seed_review(fake, status=IN_REVIEW, draft={"label": "normal", "memo": "예전"})
+    db.save_draft(STU_A, "CXR-007_sA", GOOD_DRAFT)
+    saved = fake.store[db.ASSIGNMENTS]["CXR-007_sA"]["draft"]
+    assert saved["label"] == "pneumonia" and saved["zones"] == ["RM", "LL"] and saved["memo"] == "우중엽 음영"
+    assert saved["roi"] == {"x": 10, "y": 20, "w": 30, "h": 20} and type(saved["roi"]["x"]) is int
+    assert saved["roi_source"] == GOOD_DRAFT["roi_source"] and saved["processing"] == GOOD_DRAFT["processing"]
+    assert saved["saved_at"] is db.SERVER_TIME
+
+
+def test_save_draft_without_label_or_roi(fake):
+    """판단을 아직 안 골라도, ROI를 안 그려도 임시 저장할 수 있다. ROI가 없으면 기준 처리도 빈 값."""
+    seed_review(fake, status=IN_REVIEW)
+    db.save_draft(STU_A, "CXR-007_sA", {"label": None, "zones": [], "memo": "",
+                                         "roi_source": {"algorithm": "median", "params": {"kernel": 3}}})
+    saved = fake.store[db.ASSIGNMENTS]["CXR-007_sA"]["draft"]
+    assert saved["label"] is None and saved["roi"] == {} and saved["roi_source"] == {} and saved["processing"] == []
+
+
+@pytest.mark.parametrize("status, error", [(ASSIGNED, InvalidState), (GRADED, InvalidState), (CANCELLED, PermissionDenied)])
+def test_save_draft_only_in_review(fake, status, error):
+    """판독 중이 아니면 임시 저장을 거절하고 아무것도 바꾸지 않는다 (03 4장)."""
+    seed_review(fake, status=status, draft={"memo": "그대로"})
+    with pytest.raises(error):
+        db.save_draft(STU_A, "CXR-007_sA", GOOD_DRAFT)
+    assert fake.store[db.ASSIGNMENTS]["CXR-007_sA"]["draft"] == {"memo": "그대로"}
+
+
+def test_save_draft_other_student_rejected(fake):
+    """다른 학생의 배정에는 임시 저장할 수 없다."""
+    seed_review(fake, status=IN_REVIEW)
+    with pytest.raises(PermissionDenied):
+        db.save_draft(STU_B2, "CXR-007_sA", GOOD_DRAFT)
+
+
+@pytest.mark.parametrize("bad, message", [
+    ({"roi": {"x": 60, "y": 0, "w": 10, "h": 10}}, "ROI가 영상 범위를 벗어났습니다."),
+    ({"processing": [{"algorithm": "sobel", "params": {}}]}, "지원하지 않는 처리 방법입니다."),
+    ({"label": "maybe"}, "잘못된 판단 값"),
+    ({"zones": ["XX"]}, "잘못된 구역 값"),
+])
+def test_save_draft_rejects_bad_values(fake, bad, message):
+    """영상 밖 ROI·잘못된 처리 설정·판단·구역은 저장하지 않는다 (05 9장 문구)."""
+    seed_review(fake, status=IN_REVIEW, draft={"memo": "그대로"})
+    with pytest.raises(ValueError, match=message):
+        db.save_draft(STU_A, "CXR-007_sA", {**GOOD_DRAFT, **bad})
+    assert fake.store[db.ASSIGNMENTS]["CXR-007_sA"]["draft"] == {"memo": "그대로"}
+
+
+def test_list_processing_logs_only_mine_newest_first(fake):
+    """같은 케이스의 처리 이력 중 내가 저장한 것만 최신순으로 돌려준다 (03 7장)."""
+    seed_review(fake, status=IN_REVIEW)
+    put(fake, db.PROCESSING_LOGS, "p1", {"case_id": "CXR-007", "created_by": "sA", "created_at": at(1)})
+    put(fake, db.PROCESSING_LOGS, "p2", {"case_id": "CXR-007", "created_by": "sB", "created_at": at(2)})
+    put(fake, db.PROCESSING_LOGS, "p3", {"case_id": "CXR-007", "created_by": "sA", "created_at": at(3)})
+    put(fake, db.PROCESSING_LOGS, "p4", {"case_id": "CXR-008", "created_by": "sA", "created_at": at(4)})
+    assert [r["id"] for r in db.list_processing_logs(STU_A, "CXR-007_sA")] == ["p3", "p1"]
+    # 지도자는 그 배정의 실습생 이력을 본다 (S-04 10.3)
+    assert [r["id"] for r in db.list_processing_logs(TEACHER, "CXR-007_sA")] == ["p3", "p1"]
+
+
+def test_list_processing_logs_rejects_other_student(fake):
+    """다른 학생의 배정 ID로는 처리 이력을 볼 수 없다."""
+    seed_review(fake, status=IN_REVIEW)
+    with pytest.raises(PermissionDenied):
+        db.list_processing_logs(STU_B2, "CXR-007_sA")
+
+
+# ---------------------------------------------------------------------------
 # === B 구역 === 판독 리포트
 # ---------------------------------------------------------------------------
 def seed_report(fake, status=GRADED, with_attempt=True):
@@ -629,3 +771,148 @@ def test_report_not_found(fake):
         with pytest.raises(InvalidState) as e:
             db.get_report(user, target)
         assert e.value.message == "항목을 찾을 수 없습니다."
+
+
+# --- D: 처리 결과 [저장] (05 16.2, R-10) ---
+CLAHE_PARAMS = {"clip_limit": 2.0, "tile": 8}
+ROI_A = {"x": 10, "y": 10, "w": 20, "h": 20}
+
+
+@pytest.fixture
+def data_dir(monkeypatch, tmp_path):
+    """영상 폴더를 pytest 임시 폴더로 바꾼다."""
+    monkeypatch.setattr(db.storage, "PACS_DATA_DIR", tmp_path)
+    return tmp_path
+
+
+def logs(fake):
+    """저장된 처리 이력 문서를 돌려준다."""
+    return fake.store.get(db.PROCESSING_LOGS, {})
+
+
+def saved_files(data_dir):
+    """results/ 폴더에 있는 파일 이름을 돌려준다."""
+    folder = data_dir / "results"
+    return sorted(p.name for p in folder.iterdir()) if folder.exists() else []
+
+
+def seed_last_log(fake, created_by="sA", params=CLAHE_PARAMS, roi=ROI_A):
+    """같은 케이스의 마지막 처리 이력 하나를 넣는다."""
+    put(fake, db.PROCESSING_LOGS, "old", {"case_id": "CXR-007", "created_by": created_by, "algorithm": "clahe",
+                                           "params": params, "roi": roi, "created_at": at(1)})
+
+
+def test_save_processing_result_writes_png_and_log(fake, data_dir):
+    """결과 PNG가 results/ 에 새로 생기고 처리 이력에 R-10 필드가 모두 남는다. 보기용 영상은 바뀌지 않는다."""
+    seed_review(fake, status=IN_REVIEW)
+    image = np.random.default_rng(1).integers(0, 256, (64, 64), dtype=np.uint8)
+    before = image.copy()
+    log_id = db.save_processing_result(STU_A, "CXR-007_sA", image, "clahe", CLAHE_PARAMS, ROI_A)
+    doc = logs(fake)[log_id]
+    assert doc["result_path"] == f"results/CXR-007_{log_id}.png"
+    assert saved_files(data_dir) == [f"CXR-007_{log_id}.png"]
+    result = db.storage.load_gray_image(doc["result_path"])
+    assert np.array_equal(result, db.apply_processing(image, "clahe", CLAHE_PARAMS))
+    assert doc["roi_stats"] == db.roi_stats(result, ROI_A)  # 처리 결과에서 잰다 (05 9장)
+    assert {k: doc[k] for k in ("case_id", "created_by", "algorithm", "version", "params", "roi")} == {
+        "case_id": "CXR-007", "created_by": "sA", "algorithm": "clahe", "version": db.PROCESSING_VERSION,
+        "params": CLAHE_PARAMS, "roi": ROI_A}
+    assert doc["created_at"] is db.SERVER_TIME
+    assert np.array_equal(image, before)
+
+
+def test_save_processing_result_without_roi(fake, data_dir):
+    """ROI를 그리지 않았으면 roi·roi_stats 가 빈 값이다."""
+    seed_review(fake, status=IN_REVIEW)
+    log_id = db.save_processing_result(STU_A, "CXR-007_sA", VIEW, "median", {"kernel": 3}, {})
+    assert logs(fake)[log_id]["roi"] == {} and logs(fake)[log_id]["roi_stats"] == {}
+
+
+def test_save_processing_result_same_as_last_saves_nothing(fake, data_dir):
+    """05 17장: 마지막 이력 clahe {clip_limit: 2.0, tile: 8}, ROI 같음 -> 저장하지 않는다."""
+    seed_review(fake, status=IN_REVIEW)
+    seed_last_log(fake)
+    assert db.save_processing_result(STU_A, "CXR-007_sA", VIEW, "clahe", {"clip_limit": 2.0, "tile": 8}, ROI_A) is None
+    assert list(logs(fake)) == ["old"] and saved_files(data_dir) == []
+
+
+@pytest.mark.parametrize("params, roi", [
+    ({"clip_limit": 3.0, "tile": 8}, ROI_A),
+    (CLAHE_PARAMS, {"x": 10, "y": 10, "w": 21, "h": 20}),
+    (CLAHE_PARAMS, {}),
+])
+def test_save_processing_result_saves_when_anything_differs(fake, data_dir, params, roi):
+    """파라미터나 ROI 중 하나라도 마지막 이력과 다르면 새로 저장한다."""
+    seed_review(fake, status=IN_REVIEW)
+    seed_last_log(fake)
+    assert db.save_processing_result(STU_A, "CXR-007_sA", VIEW, "clahe", params, roi) is not None
+    assert len(logs(fake)) == 2
+
+
+def test_save_processing_result_ignores_other_students_log(fake, data_dir):
+    """다른 학생의 마지막 이력이 같은 설정이어도 내 것은 저장된다."""
+    seed_review(fake, status=IN_REVIEW)
+    seed_last_log(fake, created_by="sB")
+    assert db.save_processing_result(STU_A, "CXR-007_sA", VIEW, "clahe", CLAHE_PARAMS, ROI_A) is not None
+
+
+@pytest.mark.parametrize("user, status, error", [
+    (STU_A, ASSIGNED, InvalidState),
+    (STU_A, GRADED, InvalidState),
+    (STU_B2, IN_REVIEW, PermissionDenied),
+    (TEACHER, IN_REVIEW, PermissionDenied),
+])
+def test_save_processing_result_rejected_saves_nothing(fake, data_dir, user, status, error):
+    """판독 중이 아니거나, 다른 학생·지도자면 거절되고 파일·기록이 남지 않는다 (03 3장)."""
+    seed_review(fake, status=status)
+    with pytest.raises(error):
+        db.save_processing_result(user, "CXR-007_sA", VIEW, "clahe", CLAHE_PARAMS, ROI_A)
+    assert logs(fake) == {} and saved_files(data_dir) == []
+
+
+@pytest.mark.parametrize("params, roi, message", [
+    ({"clip_limit": 9.0, "tile": 8}, ROI_A, "허용 범위를 벗어난 설정값입니다: clip_limit"),
+    (CLAHE_PARAMS, {"x": 60, "y": 0, "w": 10, "h": 10}, "ROI가 영상 범위를 벗어났습니다."),
+])
+def test_save_processing_result_bad_settings_saves_nothing(fake, data_dir, params, roi, message):
+    """잘못된 설정이나 영상 밖 ROI는 05 9장 문구로 거절되고 아무것도 저장되지 않는다."""
+    seed_review(fake, status=IN_REVIEW)
+    with pytest.raises(ValueError, match=message):
+        db.save_processing_result(STU_A, "CXR-007_sA", VIEW, "clahe", params, roi)
+    assert logs(fake) == {} and saved_files(data_dir) == []
+
+
+def test_save_processing_result_deletes_png_when_log_fails(fake, data_dir, monkeypatch):
+    """처리 이력 저장이 실패하면 방금 저장한 결과 PNG를 지운다 (05 16.2 ③)."""
+    seed_review(fake, status=IN_REVIEW)
+
+    def broken(fn, *args, **kwargs):
+        """트랜잭션이 Firestore 오류로 실패하는 상황."""
+        assert len(saved_files(data_dir)) == 1  # PNG는 기록보다 먼저 저장된다
+        raise RuntimeError("firestore down")
+
+    monkeypatch.setattr(db, "run_transaction", broken)
+    with pytest.raises(RuntimeError):
+        db.save_processing_result(STU_A, "CXR-007_sA", VIEW, "clahe", CLAHE_PARAMS, ROI_A)
+    assert logs(fake) == {} and saved_files(data_dir) == []
+
+
+# --- D: 비교 실험 케이스 읽기 (05 7.3) ---
+def test_get_experiment_case_returns_view_and_answer(fake):
+    """지도자 스크립트는 보기용 영상 경로·크기와 정답 판단·박스를 받는다."""
+    seed_review(fake)
+    fake.store[db.ANSWER_KEYS]["CXR-007"]["boxes"] = [{"x": 1, "y": 2, "w": 3, "h": 4}]
+    assert db.get_experiment_case(TEACHER, "CXR-007") == {
+        "case_id": "CXR-007", "view_path": "views/CXR-007.png", "width": 64, "height": 64,
+        "label": "pneumonia", "boxes": [{"x": 1, "y": 2, "w": 3, "h": 4}]}
+
+
+def test_get_experiment_case_rejects_student_and_missing(fake):
+    """실습생은 정답을 볼 수 없고, 정답이 없는 케이스는 "항목을 찾을 수 없습니다."."""
+    seed_review(fake)
+    with pytest.raises(PermissionDenied):
+        db.get_experiment_case(STU_A, "CXR-007")
+    del fake.store[db.ANSWER_KEYS]["CXR-007"]
+    with pytest.raises(InvalidState) as e:
+        db.get_experiment_case(TEACHER, "CXR-007")
+    assert e.value.message == "항목을 찾을 수 없습니다."

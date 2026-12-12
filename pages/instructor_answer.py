@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import copy
+import logging
 from typing import Any
 
 import pandas as pd
@@ -33,27 +34,29 @@ from pacs.config import (
 )
 from pacs.grading import boxes_zones
 from pacs.roi import round_half_up
-from pacs.status import InvalidState, PermissionDenied
+from pacs.status import (
+    MSG_ANSWER_LOCKED,
+    MSG_LOAD_FAILED,
+    MSG_MISSING_BOX,
+    MSG_MISSING_LABEL,
+    InvalidState,
+    PermissionDenied,
+)
 from pacs.storage import load_gray_image
 from ui.common import require_login
 from ui.viewer import render_viewer
 
-st.set_page_config(page_title="정답 입력", layout="wide")
+logger = logging.getLogger(__name__)
 
-CASES_PAGE = getattr(config, "CASES_PAGE", "pages/instructor_cases.py")
+st.set_page_config(page_title="정답 입력", layout="wide")
 
 
 def _load_case(user: dict, case_id: str) -> dict | None:
-    """케이스 문서를 조회한다 (get_case가 있으면 우선 사용하고, 없으면 list_cases에서 찾는다)."""
-    if hasattr(db, "get_case"):
-        try:
-            return db.get_case(user, case_id)
-        except InvalidState:
-            return None
-    for row in db.list_cases(user):
-        if row.get("id") == case_id:
-            return row
-    return None
+    """케이스 문서를 조회한다. 없으면 None을 돌려준다."""
+    try:
+        return db.get_case(user, case_id)
+    except InvalidState:
+        return None
 
 
 def _normalize_boxes(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
@@ -86,12 +89,14 @@ def _validate_boxes(boxes: list[dict[str, Any]], width: int, height: int) -> str
     return None
 
 
-def _build_explanation_preview(label: str, zones: list[str]) -> str:
+def _build_explanation_preview(label: str | None, zones: list[str]) -> str:
     """05 계산·처리 규칙 13.3장 형식의 해설 미리보기 문장을 만든다."""
+    if label is None:
+        return MSG_MISSING_LABEL
     if label == LABEL_NORMAL:
         return "정답: 정상 (RSNA 판독자 라벨 기준)"
     if not zones:
-        return "폐렴 의심이면 박스를 1개 이상 입력해 주세요."
+        return MSG_MISSING_BOX
     zone_labels = ", ".join(ZONE_NAMES[z] for z in zones)
     return f"정답: 폐렴 의심 · 음영 위치: {zone_labels} 구역 (RSNA 판독자 라벨 기준)"
 
@@ -117,7 +122,7 @@ def _init_case_state(
         st.session_state[draft_rows_key] = []
 
         if not is_pending and answer:
-            st.session_state[label_key] = answer.get("label", LABEL_NORMAL)
+            st.session_state[label_key] = answer.get("label")
             saved_boxes = [
                 {
                     "x": int(b["x"]),
@@ -130,7 +135,8 @@ def _init_case_state(
             ]
             st.session_state[boxes_key] = saved_boxes
         else:
-            st.session_state[label_key] = LABEL_NORMAL
+            # 06 9.2: 정답 대기 케이스는 빈 입력칸(판단 미선택)으로 연다
+            st.session_state[label_key] = None
             st.session_state[boxes_key] = []
 
     return label_key, boxes_key, draft_used_key, draft_rows_key, ver_key
@@ -145,7 +151,7 @@ def _render_case_selector(user: dict) -> None:
     if not pending_cases:
         st.info("정답 대기 케이스가 없습니다.")
         if st.button("케이스 목록으로 이동"):
-            st.switch_page(CASES_PAGE)
+            st.switch_page(config.HOME_PAGES[ROLE_INSTRUCTOR])
         return
 
     options = [c["id"] for c in pending_cases]
@@ -166,7 +172,7 @@ def _render_case_selector(user: dict) -> None:
 def _render_ai_status(ai_result: dict | None) -> None:
     """06 9.3장 형식에 맞춰 AI 추론 요약 또는 실패 사유를 표시한다."""
     if not ai_result:
-        st.caption("AI 실행 결과가 없습니다.")
+        st.caption("AI 결과 없음")
         return
 
     status = ai_result.get("status")
@@ -196,7 +202,7 @@ def _execute_confirm(
     draft_used: bool,
     draft_rows: list[dict[str, Any]],
 ) -> None:
-    """정답 확정 DB 트랜잭션을 실행하고 케이스 목록(S-06)으로 이동한다."""
+    """정답 확정 DB 트랜잭션을 실행하고 성공 문구를 남긴 뒤 케이스 목록(S-06)으로 이동한다."""
     final_boxes = boxes if label == LABEL_PNEUMONIA else []
     edited_count = count_edited_boxes(draft_rows, final_boxes, label, draft_used)
     db.confirm_answer_key(
@@ -207,11 +213,47 @@ def _execute_confirm(
         ai_draft_used=draft_used,
         ai_boxes_edited=edited_count,
     )
-    st.session_state.pop(f"s08_confirm_open_{case_id}", None)
-    st.switch_page(CASES_PAGE)
+    success_msg = "정답을 확정했습니다. 이제 배정할 수 있습니다."
+    st.session_state["flash_success"] = success_msg
+    st.toast(success_msg)
+    st.switch_page(config.HOME_PAGES[ROLE_INSTRUCTOR])
+
+
+@st.dialog("정답 확정")
+def _open_confirm_dialog(
+    user: dict,
+    case_id: str,
+    label: str,
+    boxes: list[dict[str, Any]],
+    draft_used: bool,
+    draft_rows: list[dict[str, Any]],
+) -> None:
+    """되돌릴 수 없는 [정답 확정] 동작 전 확인 창을 띄운다 (06 4.5)."""
+    st.write("정답을 확정하면 케이스가 접수 상태가 되어 배정할 수 있습니다. 확정할까요?")
+    busy_key = f"s08_busy_{case_id}"
+    is_busy = bool(st.session_state.get(busy_key, False))
+
+    col_cancel, col_confirm = st.columns(2)
+    if col_cancel.button("취소", width="stretch", disabled=is_busy, key=f"s08_dialog_cancel_{case_id}"):
+        st.rerun()
+    if col_confirm.button(
+        "정답 확정",
+        type="primary",
+        width="stretch",
+        disabled=is_busy,
+        key=f"s08_dialog_confirm_{case_id}",
+    ):
+        st.session_state[busy_key] = True
+        try:
+            _execute_confirm(user, case_id, label, boxes, draft_used, draft_rows)
+        except (InvalidState, PermissionDenied, ValueError) as exc:
+            st.error(getattr(exc, "message", str(exc)))
+        finally:
+            st.session_state[busy_key] = False
 
 
 def main() -> None:
+    """S-08 정답 입력 화면을 렌더링한다."""
     user = require_login(ROLE_INSTRUCTOR)
 
     case_id = st.query_params.get("case")
@@ -226,7 +268,7 @@ def main() -> None:
     if case is None:
         st.error("항목을 찾을 수 없습니다.")
         if st.button("케이스 목록으로 이동"):
-            st.switch_page(CASES_PAGE)
+            st.switch_page(config.HOME_PAGES[ROLE_INSTRUCTOR])
         return
 
     case_status = case.get("status", CASE_PENDING_ANSWER)
@@ -238,8 +280,15 @@ def main() -> None:
     view_path = case.get("view_path") or f"{VIEWS_DIR}/{case_id}.png"
     try:
         gray_image = load_gray_image(view_path)
-    except Exception:
-        st.error(f"보기용 영상을 불러올 수 없습니다: {view_path}")
+    except Exception as exc:
+        logger.error(
+            "instructor_answer.load_gray_image uid=%s case=%s path=%s err=%s",
+            user.get("uid"),
+            case_id,
+            view_path,
+            exc,
+        )
+        st.error(MSG_LOAD_FAILED)
         return
 
     img_h, img_w = gray_image.shape[:2]
@@ -248,17 +297,21 @@ def main() -> None:
     label_key, boxes_key, draft_used_key, draft_rows_key, ver_key = _init_case_state(
         case_id, is_pending, answer
     )
+    busy_key = f"s08_busy_{case_id}"
+    is_busy = bool(st.session_state.get(busy_key, False))
 
     st.title(f"정답 입력 · {case_id}")
     st.info("AI 초안은 참고용입니다. 정답 확정 책임은 지도자에게 있습니다.")
 
     if is_locked:
-        st.warning("제출된 답안이 있어 정답을 고칠 수 없습니다.")
+        st.warning(MSG_ANSWER_LOCKED)
 
     flash_notice = st.session_state.pop(f"s08_notice_{case_id}", None)
     if flash_notice:
         kind, msg = flash_notice
-        if kind == "error":
+        if kind == "success":
+            st.success(msg)
+        elif kind == "error":
             st.error(msg)
         else:
             st.info(msg)
@@ -274,7 +327,13 @@ def main() -> None:
         if not is_locked:
             btn_cols = st.columns(2 if is_pending else 1)
             if is_pending:
-                if btn_cols[0].button("AI 다시 실행", key=f"s08_rerun_ai_{case_id}", width="stretch"):
+                if btn_cols[0].button(
+                    "AI 다시 실행",
+                    key=f"s08_rerun_ai_{case_id}",
+                    width="stretch",
+                    disabled=is_busy,
+                ):
+                    st.session_state[busy_key] = True
                     try:
                         with st.spinner("AI 추론을 다시 실행하는 중입니다..."):
                             new_ai = run_inference(gray_image, case_id)
@@ -282,11 +341,24 @@ def main() -> None:
                         st.rerun()
                     except (InvalidState, PermissionDenied) as exc:
                         st.error(exc.message)
-                    except Exception:
-                        st.error("AI 다시 실행 중 오류가 발생했습니다.")
+                    except Exception as exc:
+                        logger.error(
+                            "instructor_answer.rerun_ai uid=%s case=%s err=%s",
+                            user.get("uid"),
+                            case_id,
+                            exc,
+                        )
+                        st.error(MSG_LOAD_FAILED)
+                    finally:
+                        st.session_state[busy_key] = False
 
             draft_btn_col = btn_cols[1] if is_pending else btn_cols[0]
-            if draft_btn_col.button("AI 초안 불러오기", key=f"s08_load_draft_{case_id}", width="stretch"):
+            if draft_btn_col.button(
+                "AI 초안 불러오기",
+                key=f"s08_load_draft_{case_id}",
+                width="stretch",
+                disabled=is_busy,
+            ):
                 draft = draft_from_ai(ai_result)
                 if draft is None:
                     st.session_state[f"s08_notice_{case_id}"] = (
@@ -296,7 +368,7 @@ def main() -> None:
                 else:
                     draft_boxes = copy.deepcopy(draft.get("boxes", []))
                     st.session_state[boxes_key] = draft_boxes
-                    st.session_state[label_key] = draft.get("label", LABEL_NORMAL)
+                    st.session_state[label_key] = draft.get("label")
                     st.session_state[draft_used_key] = True
                     st.session_state[draft_rows_key] = copy.deepcopy(draft_boxes)
                     st.session_state[ver_key] += 1
@@ -304,17 +376,20 @@ def main() -> None:
 
         st.divider()
 
-        # 판단 선택 (정상 / 폐렴 의심)
+        # 판단 선택 (정상 / 폐렴 의심 — 초기에는 아무것도 고르지 않음)
         selected_label = st.radio(
             "판단",
             options=list(LABELS),
+            index=None,
             format_func=lambda code: LABEL_NAMES[code],
             key=label_key,
             horizontal=True,
             disabled=is_locked,
         )
 
-        # 정답 박스 표 (st.data_editor)
+        # 06 9.3: 잠금 상태이거나 판단이 '정상'이면 박스 표를 비활성화한다
+        table_disabled = is_locked or (selected_label == LABEL_NORMAL)
+
         st.markdown("**정답 박스 표**")
         current_boxes: list[dict[str, Any]] = st.session_state.get(boxes_key, [])
         df_init = pd.DataFrame(current_boxes, columns=["x", "y", "w", "h", "source"])
@@ -323,8 +398,8 @@ def main() -> None:
         edited_df = st.data_editor(
             df_init,
             key=editor_key,
-            num_rows="fixed" if is_locked else "dynamic",
-            disabled=is_locked,
+            num_rows="fixed" if table_disabled else "dynamic",
+            disabled=table_disabled,
             width="stretch",
             hide_index=True,
             column_config={
@@ -338,7 +413,7 @@ def main() -> None:
 
         raw_records = edited_df.to_dict(orient="records") if isinstance(edited_df, pd.DataFrame) else list(edited_df)
         clean_boxes = _normalize_boxes(raw_records)
-        if not is_locked:
+        if not table_disabled:
             st.session_state[boxes_key] = clean_boxes
 
         # 자동 계산 정답 구역 & 해설 미리보기 (수정 불가)
@@ -362,24 +437,24 @@ def main() -> None:
 
         # 저장 버튼 분기: [정답 확정] vs [수정 저장]
         if not is_locked:
-            confirm_flag_key = f"s08_confirm_open_{case_id}"
             if is_pending:
-                if st.button("정답 확정", type="primary", width="stretch", key=f"s08_btn_confirm_{case_id}"):
-                    if selected_label == LABEL_PNEUMONIA and not clean_boxes:
-                        st.error("폐렴 의심이면 박스를 1개 이상 입력해 주세요.")
+                if st.button(
+                    "정답 확정",
+                    type="primary",
+                    width="stretch",
+                    disabled=is_busy,
+                    key=f"s08_btn_confirm_{case_id}",
+                ):
+                    if selected_label is None:
+                        st.error(MSG_MISSING_LABEL)
+                    elif selected_label == LABEL_PNEUMONIA and not clean_boxes:
+                        st.error(MSG_MISSING_BOX)
                     else:
                         range_err = _validate_boxes(effective_boxes, img_w, img_h)
                         if range_err:
                             st.error(range_err)
                         else:
-                            st.session_state[confirm_flag_key] = True
-
-                if st.session_state.get(confirm_flag_key):
-                    st.warning("정답을 확정하면 케이스 상태가 '접수'로 바뀌어 실습생 배정이 가능해집니다. 확정할까요?")
-                    c_yes, c_no = st.columns(2)
-                    if c_yes.button("확정 저장", type="primary", width="stretch", key=f"s08_confirm_yes_{case_id}"):
-                        try:
-                            _execute_confirm(
+                            _open_confirm_dialog(
                                 user,
                                 case_id,
                                 selected_label,
@@ -387,21 +462,24 @@ def main() -> None:
                                 bool(st.session_state.get(draft_used_key, False)),
                                 st.session_state.get(draft_rows_key, []),
                             )
-                        except (InvalidState, PermissionDenied, ValueError) as exc:
-                            st.session_state.pop(confirm_flag_key, None)
-                            st.error(getattr(exc, "message", str(exc)))
-                    if c_no.button("취소", width="stretch", key=f"s08_confirm_no_{case_id}"):
-                        st.session_state.pop(confirm_flag_key, None)
-                        st.rerun()
             else:
-                if st.button("수정 저장", type="primary", width="stretch", key=f"s08_btn_update_{case_id}"):
-                    if selected_label == LABEL_PNEUMONIA and not clean_boxes:
-                        st.error("폐렴 의심이면 박스를 1개 이상 입력해 주세요.")
+                if st.button(
+                    "수정 저장",
+                    type="primary",
+                    width="stretch",
+                    disabled=is_busy,
+                    key=f"s08_btn_update_{case_id}",
+                ):
+                    if selected_label is None:
+                        st.error(MSG_MISSING_LABEL)
+                    elif selected_label == LABEL_PNEUMONIA and not clean_boxes:
+                        st.error(MSG_MISSING_BOX)
                     else:
                         range_err = _validate_boxes(effective_boxes, img_w, img_h)
                         if range_err:
                             st.error(range_err)
                         else:
+                            st.session_state[busy_key] = True
                             try:
                                 db.update_answer_key(
                                     user,
@@ -409,10 +487,15 @@ def main() -> None:
                                     selected_label,
                                     boxes=effective_boxes,
                                 )
-                                st.success("정답을 수정했습니다.")
+                                st.session_state[f"s08_notice_{case_id}"] = (
+                                    "success",
+                                    "정답을 수정했습니다.",
+                                )
                                 st.rerun()
                             except (InvalidState, PermissionDenied, ValueError) as exc:
                                 st.error(getattr(exc, "message", str(exc)))
+                            finally:
+                                st.session_state[busy_key] = False
 
     with right_col:
         ai_boxes_for_viewer = (
@@ -437,8 +520,8 @@ def main() -> None:
             key=f"s08_viewer_{case_id}",
             case_id=case_id,
             projection=projection,
-            draw=None if is_locked else "박스",
-            on_draw=None if is_locked else _handle_draw_box,
+            draw=None if table_disabled else "박스",
+            on_draw=None if table_disabled else _handle_draw_box,
             answer_boxes=effective_boxes,
             ai_boxes=ai_boxes_for_viewer,
         )

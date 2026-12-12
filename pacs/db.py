@@ -19,6 +19,7 @@ import functools
 import logging
 from typing import Callable, Optional
 
+import cv2
 import firebase_admin
 from firebase_admin import credentials, firestore
 from google.cloud.firestore_v1.base_query import FieldFilter
@@ -33,30 +34,47 @@ from pacs.config import (
     FEEDBACK_DONE,
     FIREBASE_CREDENTIALS,
     GRADED,
+    IN_REVIEW,
     KST,
+    LABELS,
+    PROCESSING_VERSION,
     ROLE_INSTRUCTOR,
     ROLE_STUDENT,
     STUDENT_TABS,
     TAB_FEEDBACK,
     TAB_GRADED,
     TAB_UNREAD,
+    ZONES,
 )
 from pacs.status import (
     MSG_ALREADY_ASSIGNED,
+    MSG_ANSWER_LOCKED,
+    MSG_MISSING_BOX,
+    MSG_MISSING_LABEL,
     MSG_NOT_FOUND,
     InvalidState,
     PermissionDenied,
     assignment_id as make_assignment_id,
+    check_answer_input,
     check_assign,
     check_cancel,
+    check_confirm_answer,
+    check_edit_answer,
+    check_open,
+    check_owner,
     check_role,
+    check_save_draft,
     check_submit,
     check_transition,
     check_view_answer,
     make_history,
     state_message,
 )
+from pacs.grading import sort_zones
+from pacs import storage
+from pacs.processing import apply_processing, check_settings
 from pacs.report import make_attempt, make_roi_stats
+from pacs.roi import check_roi, roi_stats
 
 logger = logging.getLogger("pacs.db")
 
@@ -627,7 +645,6 @@ from pacs.config import (
     CASE_READY,
     LABEL_NORMAL,
     LABEL_PNEUMONIA,
-    LABELS,
     ZONE_NAMES,
 )
 from pacs.dicom_io import DicomValidationError, read_dicom
@@ -636,8 +653,6 @@ from pacs.roi import round_half_up
 from pacs.storage import delete_case_files, save_case_files
 
 MSG_DUPLICATE_CASE = "이미 등록된 영상입니다: {case_id}"
-MSG_EMPTY_PNEUMONIA_BOXES = "폐렴 의심이면 박스를 1개 이상 입력해 주세요."
-MSG_ANSWER_LOCKED = "제출된 답안이 있어 정답을 고칠 수 없습니다."
 
 
 def _allocate_case_id() -> str:
@@ -668,11 +683,9 @@ def register_case(
     """DICOM 파일을 검사·저장하고 케이스(정답 대기)와 AI 초안 결과를 생성한다 (05 16.2장, R-03, R-04, R-22)."""
     check_role(user, ROLE_INSTRUCTOR)
 
-    # ① 파일 검사 (1~4번: 확장자·용량·열기·PixelData) 및 촬영 정보 추출
     parsed = read_dicom(source, filename=filename)
     file_sha256 = parsed["file_sha256"]
 
-    # ② 중복 검사 (5번) — 번호표를 받기 전에 검사해 중복이면 case_seq 를 올리지 않는다
     duplicates = _query(CASES, "file_sha256", file_sha256)
     if duplicates:
         existing_id = duplicates[0]["id"]
@@ -681,10 +694,8 @@ def register_case(
             code="duplicate_file",
         )
 
-    # ③ 케이스 번호표 발급 (이후 ④~⑥ 실패 시에도 받은 번호는 다시 쓰지 않는다)
     case_id = _allocate_case_id()
 
-    # ④ 원본 .dcm 저장 & ⑤ 보기용 .png 저장 (덮어쓰기 금지)
     paths = save_case_files(
         case_id,
         parsed["raw_bytes"],
@@ -692,7 +703,6 @@ def register_case(
         base_dir=base_dir,
     )
 
-    # ⑥ cases 문서 + status_history 한 트랜잭션으로 저장 (실패 시 방금 저장한 파일 삭제)
     meta = parsed["metadata"]
     case_fields = {
         "source_id": meta["source_id"],
@@ -720,7 +730,6 @@ def register_case(
         delete_case_files(case_id, base_dir=base_dir)
         raise
 
-    # ⑦ AI 추론 → ai_results 저장 (run_ai=False면 건너뛴다, 실패해도 케이스 등록은 성공 유지)
     ai_result = None
     if run_ai:
         ai_result = run_inference(parsed["image_uint8"], case_id)
@@ -764,14 +773,10 @@ def _normalize_answer_boxes(
     height: Optional[int],
 ) -> list[dict]:
     """정답 판단과 박스 좌표를 검사하고 0.5 올림 정수로 정리한다 (05 3.2·13.2·13.3장)."""
-    if label not in LABELS:
-        raise ValueError("판단(정상 / 폐렴 의심)을 골라 주세요.")
+    raw_boxes = list(boxes or []) if label == LABEL_PNEUMONIA else []
+    check_answer_input(label, raw_boxes)
     if label == LABEL_NORMAL:
         return []
-
-    raw_boxes = list(boxes or [])
-    if not raw_boxes:
-        raise ValueError(MSG_EMPTY_PNEUMONIA_BOXES)
 
     clean_boxes: list[dict] = []
     for box in raw_boxes:
@@ -813,51 +818,50 @@ def get_answer_key(user, case_id: str, assignment_id: Optional[str] = None) -> O
 
 @db_function
 def confirm_answer_key(
-    user,
+    user: dict,
     case_id: str,
     label: str,
     boxes: Optional[list[dict]] = None,
     ai_draft_used: bool = False,
     ai_boxes_edited: int = 0,
 ) -> dict:
-    """정답 대기 케이스의 정답을 확정하고 케이스 상태를 접수(ready)로 바꾼다 (05 13.2·16.2장, R-05)."""
+    """정답 대기 케이스의 정답을 확정하고 상태를 접수로 전환한다 (05 13장, 03 3·11.2장)."""
     check_role(user, ROLE_INSTRUCTOR)
-    if label not in LABELS:
-        raise ValueError("판단(정상 / 폐렴 의심)을 골라 주세요.")
+    raw_boxes = list(boxes or []) if label == LABEL_PNEUMONIA else []
+    check_answer_input(label, raw_boxes)
 
     def work(tx):
+        """트랜잭션 안에서 정답을 저장하고 케이스 상태를 접수로 전환한다."""
         case_ref = _ref(CASES, case_id)
         case = _get_in_tx(tx, case_ref)
         if case is None:
             raise InvalidState(MSG_NOT_FOUND)
-        if case.get("status") != CASE_PENDING_ANSWER:
-            raise InvalidState(state_message(case.get("status")))
-        check_transition(user, CASE_PENDING_ANSWER, CASE_READY)
+        check_confirm_answer(user, case.get("status"), label, raw_boxes)
 
-        answer_ref = _ref(ANSWER_KEYS, case_id)
-        if _get_in_tx(tx, answer_ref) is not None:
-            raise InvalidState(state_message(CASE_READY))
-
-        width = case.get("width")
-        height = case.get("height")
-        clean_boxes = _normalize_answer_boxes(label, boxes, width, height)
-        zones = boxes_zones(clean_boxes, width, height) if label == LABEL_PNEUMONIA else []
+        width = int(case.get("width", 0))
+        height = int(case.get("height", 0))
+        clean_boxes = _normalize_answer_boxes(
+            label, raw_boxes, case.get("width"), case.get("height")
+        )
+        zones = boxes_zones(clean_boxes, width, height) if clean_boxes else []
         explanation = make_answer_explanation(label, zones)
-        used = bool(ai_draft_used)
+        edited = int(ai_boxes_edited) if ai_draft_used else 0
 
         answer_doc = {
             "label": label,
             "boxes": clean_boxes,
             "zones": zones,
             "explanation": explanation,
-            "ai_draft_used": used,
-            "ai_boxes_edited": int(ai_boxes_edited) if used else 0,
+            "ai_draft_used": bool(ai_draft_used),
+            "ai_boxes_edited": edited,
             "locked": False,
+            "confirmed_by": user["uid"],
+            "confirmed_at": SERVER_TIME,
             "updated_by": user["uid"],
             "updated_at": SERVER_TIME,
             "history": [],
         }
-        tx.set(answer_ref, answer_doc)
+        tx.set(_ref(ANSWER_KEYS, case_id), answer_doc)
         _set_status(tx, user, case_ref, case, CASE_READY)
         return {"id": case_id, **answer_doc}
 
@@ -866,50 +870,52 @@ def confirm_answer_key(
 
 @db_function
 def update_answer_key(
-    user,
+    user: dict,
     case_id: str,
     label: str,
     boxes: Optional[list[dict]] = None,
 ) -> dict:
-    """접수 상태이고 잠기지 않은 케이스의 정답을 수정하고 이전 내용을 history 에 백업한다 (05 15장, R-27)."""
+    """접수 상태이고 잠기지 않은 케이스의 정답을 수정하고 이전 내용을 history에 백업한다 (05 15장, R-27)."""
     check_role(user, ROLE_INSTRUCTOR)
-    if label not in LABELS:
-        raise ValueError("판단(정상 / 폐렴 의심)을 골라 주세요.")
+    raw_boxes = list(boxes or []) if label == LABEL_PNEUMONIA else []
+    check_answer_input(label, raw_boxes)
 
     def work(tx):
+        """트랜잭션 안에서 잠금 여부를 확인하고 정답 수정과 이력 백업을 저장한다."""
         case_ref = _ref(CASES, case_id)
         case = _get_in_tx(tx, case_ref)
         if case is None:
             raise InvalidState(MSG_NOT_FOUND)
-        if case.get("status") != CASE_READY:
-            raise InvalidState(state_message(case.get("status")))
 
         answer_ref = _ref(ANSWER_KEYS, case_id)
-        old_answer = _get_in_tx(tx, answer_ref)
-        if old_answer is None:
+        current = _get_in_tx(tx, answer_ref)
+        if current is None:
             raise InvalidState(MSG_NOT_FOUND)
-        if old_answer.get("locked"):
-            raise InvalidState(MSG_ANSWER_LOCKED)
 
-        width = case.get("width")
-        height = case.get("height")
-        clean_boxes = _normalize_answer_boxes(label, boxes, width, height)
-        zones = boxes_zones(clean_boxes, width, height) if label == LABEL_PNEUMONIA else []
+        check_edit_answer(user, case.get("status"), bool(current.get("locked")))
+        check_answer_input(label, raw_boxes)
+
+        width = int(case.get("width", 0))
+        height = int(case.get("height", 0))
+        clean_boxes = _normalize_answer_boxes(
+            label, raw_boxes, case.get("width"), case.get("height")
+        )
+        zones = boxes_zones(clean_boxes, width, height) if clean_boxes else []
         explanation = make_answer_explanation(label, zones)
 
-        history = list(old_answer.get("history") or [])
-        history.append(
-            {
-                "label": old_answer.get("label"),
-                "boxes": [dict(b) for b in (old_answer.get("boxes") or [])],
-                "zones": list(old_answer.get("zones") or []),
-                "explanation": old_answer.get("explanation", ""),
-                "updated_by": old_answer.get("updated_by"),
-                "updated_at": old_answer.get("updated_at"),
-            }
-        )
+        prev_snapshot = {
+            "label": current.get("label"),
+            "boxes": list(current.get("boxes") or []),
+            "zones": list(current.get("zones") or []),
+            "explanation": current.get("explanation", ""),
+            "updated_by": current.get("updated_by"),
+            "updated_at": current.get("updated_at"),
+        }
+        history = list(current.get("history") or [])
+        history.append(prev_snapshot)
 
-        update_fields = {
+        updated_doc = {
+            **current,
             "label": label,
             "boxes": clean_boxes,
             "zones": zones,
@@ -918,22 +924,169 @@ def update_answer_key(
             "updated_at": SERVER_TIME,
             "history": history,
         }
-        tx.update(answer_ref, update_fields)
+        tx.set(answer_ref, updated_doc)
+        return {"id": case_id, **updated_doc}
+
+    return run_transaction(work)
+
+
+# === D 구역 === 과제 열기(배정 -> 판독 중), 임시 저장(draft), 처리 이력(processing_logs)·처리 결과 저장, 비교 실험 케이스 읽기
+# 판독 화면에 돌려주는 케이스 필드. 정답·AI 결과는 넣지 않는다 (03 7장, R-18)
+_REVIEW_CASE_FIELDS = ("view_path", "view_position", "width", "height")
+
+
+@db_function
+def open_assignment(user, assignment_id: str) -> dict:
+    """실습생이 과제를 연다. 배정이면 판독 중으로 바꾸고 케이스·임시 저장 내용을 돌려준다 (06 8.2)."""
+    # 채점 완료·피드백 완료면 상태만 돌려주고, 화면이 "이미 제출된 과제입니다." 를 보여 준다
+    check_role(user, ROLE_STUDENT)
+
+    def work(tx):
+        """배정과 케이스를 다시 읽고, 처음 여는 것이면 판독 중으로 바꾼다."""
+        ref = _ref(ASSIGNMENTS, assignment_id)
+        assignment = _get_in_tx(tx, ref)
+        if assignment is None:
+            raise InvalidState(MSG_NOT_FOUND)
+        case = _get_in_tx(tx, _ref(CASES, assignment["case_id"]))
+        if case is None:
+            raise InvalidState(MSG_NOT_FOUND)
+        status = assignment["status"]
+        if check_open(user, assignment):
+            _set_status(tx, user, ref, assignment, IN_REVIEW, {"updated_at": SERVER_TIME})
+            status = IN_REVIEW
         return {
-            "id": case_id,
-            "label": label,
-            "boxes": clean_boxes,
-            "zones": zones,
-            "explanation": explanation,
-            "ai_draft_used": bool(old_answer.get("ai_draft_used", False)),
-            "ai_boxes_edited": int(old_answer.get("ai_boxes_edited", 0)),
-            "locked": False,
-            "updated_by": user["uid"],
-            "updated_at": SERVER_TIME,
-            "history": history,
+            "assignment_id": assignment_id,
+            "status": status,
+            "case": {"id": case["id"], **{k: case.get(k) for k in _REVIEW_CASE_FIELDS}},
+            "draft": assignment.get("draft") or {},
         }
 
     return run_transaction(work)
 
 
-# === D 구역 === 과제 열기(배정 -> 판독 중), 임시 저장(draft), 처리 이력(processing_logs)
+def _clean_draft(draft: dict, case: dict) -> dict:
+    """임시 저장할 값을 02 5장 필드만 남겨 검사하고 정리한다. 틀리면 ValueError."""
+    label = draft.get("label")
+    if label is not None and label not in LABELS:
+        raise ValueError(f"잘못된 판단 값: {label!r}")
+    zones = list(draft.get("zones") or [])
+    if any(z not in ZONES for z in zones):
+        raise ValueError(f"잘못된 구역 값: {zones!r}")
+    processing = []
+    for item in draft.get("processing") or []:
+        check_settings(item["algorithm"], item["params"])
+        processing.append({"algorithm": item["algorithm"], "params": dict(item["params"])})
+    roi = draft.get("roi") or {}
+    roi_source = {}
+    if roi:
+        check_roi(roi, case["width"], case["height"])  # 05 9.1 문구로 거절
+        roi = {k: int(roi[k]) for k in ("x", "y", "w", "h")}  # numpy 정수는 Firestore에 저장되지 않는다
+        source = draft.get("roi_source") or {}
+        if source:
+            check_settings(source["algorithm"], source["params"])
+            roi_source = {"algorithm": source["algorithm"], "params": dict(source["params"])}
+    return {
+        "label": label,
+        "zones": sort_zones(zones),
+        "memo": str(draft.get("memo") or ""),
+        "processing": processing,
+        "roi": roi,
+        "roi_source": roi_source,
+        "saved_at": SERVER_TIME,
+    }
+
+
+@db_function
+def save_draft(user, assignment_id: str, draft: dict) -> None:
+    """판단·구역·메모·사용한 처리·ROI·ROI 기준 처리를 임시 저장한다 (덮어씀, 05 10.1)."""
+    check_role(user, ROLE_STUDENT)
+
+    def work(tx):
+        """배정을 다시 읽어서 판독 중일 때만 draft 를 덮어쓴다."""
+        ref = _ref(ASSIGNMENTS, assignment_id)
+        assignment = _get_in_tx(tx, ref)
+        if assignment is None:
+            raise InvalidState(MSG_NOT_FOUND)
+        check_save_draft(user, assignment)
+        case = _get_in_tx(tx, _ref(CASES, assignment["case_id"]))
+        if case is None:
+            raise InvalidState(MSG_NOT_FOUND)
+        tx.update(ref, {"draft": _clean_draft(draft, case), "updated_at": SERVER_TIME})
+
+    run_transaction(work)
+
+
+@db_function
+def list_processing_logs(user, assignment_id: str) -> list[dict]:
+    """배정의 실습생이 그 케이스에서 저장한 처리 이력을 최신순으로 돌려준다 (03 7장: 실습생은 본인 것, 지도자는 전체)."""
+    check_role(user, ROLE_STUDENT, ROLE_INSTRUCTOR)
+    assignment = _get(ASSIGNMENTS, assignment_id)
+    if assignment is None:
+        raise InvalidState(MSG_NOT_FOUND)
+    if user["role"] == ROLE_STUDENT:
+        check_owner(user, assignment)
+    logs = _query(PROCESSING_LOGS, "case_id", assignment["case_id"])
+    return _sort_newest([r for r in logs if r.get("created_by") == assignment["student_uid"]], "created_at")
+
+
+@db_function
+def save_processing_result(user, assignment_id: str, view_image, algorithm: str, params: dict, roi: dict) -> Optional[str]:
+    """처리 결과 PNG와 처리 이력을 저장하고 이력 ID를 돌려준다. 마지막 저장과 설정이 같으면 None (05 16.2)."""
+    # None 이면 화면이 "같은 설정의 처리 결과가 이미 저장되어 있습니다." 안내를 보여 준다
+    check_role(user, ROLE_STUDENT)
+    assignment = _get(ASSIGNMENTS, assignment_id)
+    if assignment is None:
+        raise InvalidState(MSG_NOT_FOUND)
+    check_save_draft(user, assignment)  # 처리 결과 [저장]도 본인 과제·판독 중일 때만 (03 3장)
+    roi = {k: int(roi[k]) for k in ("x", "y", "w", "h")} if roi else {}
+    if roi:
+        check_roi(roi, view_image.shape[1], view_image.shape[0])
+    result = apply_processing(view_image, algorithm, params)
+
+    logs = list_processing_logs(user, assignment_id)
+    if logs and tuple(logs[0].get(k) for k in ("algorithm", "params", "roi")) == (algorithm, params, roi):
+        return None
+
+    ref = _ref(PROCESSING_LOGS)
+    case_id = assignment["case_id"]
+    ok, png = cv2.imencode(".png", result)
+    if not ok:
+        raise RuntimeError(f"처리 결과를 PNG로 바꾸지 못했습니다: {case_id}")
+    path = storage.save_result_bytes(f"{case_id}_{ref.id}.png", png.tobytes())
+
+    def work(tx):
+        """배정을 다시 읽어 아직 판독 중일 때만 처리 이력을 쓴다."""
+        check_save_draft(user, _get_in_tx(tx, _ref(ASSIGNMENTS, assignment_id)))
+        tx.set(ref, {
+            "case_id": case_id,
+            "created_by": user["uid"],
+            "algorithm": algorithm,
+            "version": PROCESSING_VERSION,
+            "params": dict(params),
+            "roi": roi,
+            "roi_stats": roi_stats(result, roi) if roi else {},
+            "result_path": path,
+            "created_at": SERVER_TIME,
+        })
+
+    try:
+        run_transaction(work)
+    except Exception:
+        storage.delete_result_file(path)  # 기록이 실패하면 방금 저장한 PNG를 지운다 (05 16.1)
+        raise
+    return ref.id
+
+
+@db_function
+def get_experiment_case(user, case_id: str) -> dict:
+    """비교 실험용으로 케이스의 보기용 영상 경로·크기와 정답 판단·박스를 돌려준다 (05 7.3, 지도자만)."""
+    check_role(user, ROLE_INSTRUCTOR)
+    case, answer = _get(CASES, case_id), _get(ANSWER_KEYS, case_id)
+    if case is None or answer is None:
+        raise InvalidState(MSG_NOT_FOUND)
+    return {
+        "case_id": case_id,
+        **{k: case.get(k) for k in ("view_path", "width", "height")},
+        "label": answer["label"],
+        "boxes": answer.get("boxes") or [],
+    }
