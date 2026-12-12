@@ -4,7 +4,15 @@ import numpy as np
 import pytest
 
 from pacs import config
-from pacs.processing import apply_canny, apply_clahe, apply_median, apply_otsu, apply_processing, check_settings
+from pacs.processing import (
+    apply_canny,
+    apply_clahe,
+    apply_median,
+    apply_otsu,
+    apply_processing,
+    check_settings,
+    update_used_processing,
+)
 
 MSG_UNSUPPORTED = "지원하지 않는 처리 방법입니다."
 MSG_CANNY = "하위 임계값은 상위 임계값보다 작아야 합니다."
@@ -264,6 +272,32 @@ def test_clahe_through_apply_processing():
     image = _clahe_smooth_image()
     result = apply_processing(image, config.ALGO_CLAHE, {"clip_limit": CLIP_DEFAULT, "tile": TILE_DEFAULT})
     assert np.array_equal(result, apply_clahe(image, CLIP_DEFAULT, TILE_DEFAULT))
+
+
+# ---------------------------------------------------------------------------
+# === D 담당: 사용한 처리 목록 (05 10.1) ===
+# ---------------------------------------------------------------------------
+CLAHE_2 = {"algorithm": "clahe", "params": {"clip_limit": 2.0, "tile": 8}}
+MEDIAN_3 = {"algorithm": "median", "params": {"kernel": 3}}
+
+
+def test_used_processing_adds_new_algorithm_at_end():
+    """처음 쓴 알고리즘은 목록 맨 뒤에 붙는다."""
+    assert update_used_processing([CLAHE_2], "median", {"kernel": 3}) == [CLAHE_2, MEDIAN_3]
+
+
+def test_used_processing_keeps_last_setting_per_algorithm():
+    """같은 알고리즘을 다시 쓰면 이전 설정을 지우고 마지막 설정 1개만 맨 뒤에 둔다."""
+    result = update_used_processing([CLAHE_2, MEDIAN_3], "clahe", {"clip_limit": 3.0, "tile": 16})
+    assert result == [MEDIAN_3, {"algorithm": "clahe", "params": {"clip_limit": 3.0, "tile": 16}}]
+
+
+def test_used_processing_does_not_change_input():
+    """원래 목록과 넘긴 params 는 바뀌지 않는다 (저장된 값이 나중에 같이 바뀌지 않게)."""
+    used, params = [CLAHE_2], {"kernel": 5}
+    result = update_used_processing(used, "median", params)
+    params["kernel"] = 7
+    assert used == [CLAHE_2] and result[-1]["params"] == {"kernel": 5}
 
 
 # ---------------------------------------------------------------------------
