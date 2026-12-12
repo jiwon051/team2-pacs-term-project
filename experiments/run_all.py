@@ -265,6 +265,43 @@ def median_grid_params() -> list[dict]:
 
 
 # ---------------------------------------------------------------------------
+# Otsu (B)
+# ---------------------------------------------------------------------------
+def otsu_threshold(image: np.ndarray, blur: int) -> float:
+    """Otsu 임계값."""
+    src = cv2.GaussianBlur(image, (blur, blur), 0) if blur > 0 else image
+    threshold, _ = cv2.threshold(src, 0, 255, cv2.THRESH_BINARY + cv2.THRESH_OTSU)
+    return threshold
+
+
+def white_ratio(pixels: np.ndarray) -> float:
+    """255 픽셀 비율(%)."""
+    return round_to(np.mean(pixels == 255) * 100, "0.1")
+
+
+def otsu_rows(cases: list[dict]) -> list[dict]:
+    """Otsu blur 별 CSV 줄."""
+    rows = []
+    for c in cases:  # 기준선
+        rows.append({**base_row(c, None, cnr(c["image"], c["lesion"], c["other"])),
+                     "Otsu 임계값": NO_VALUE, "255 픽셀 비율(%)": NO_VALUE, "음영 ROI 255 비율(%)": NO_VALUE})
+    for params in combos(ALGO_OTSU):
+        for c in cases:
+            result = apply_processing(c["image"], ALGO_OTSU, params)
+            rows.append({**base_row(c, params, cnr(result, c["lesion"], c["other"])),
+                         "Otsu 임계값": otsu_threshold(c["image"], params["blur"]),
+                         "255 픽셀 비율(%)": white_ratio(result),
+                         "음영 ROI 255 비율(%)": white_ratio(_roi_pixels(result, c["lesion"]))})
+    return rows
+
+
+def otsu_grid_params() -> list[dict]:
+    """그리드 파라미터: blur 0·3·7."""
+    values = PROCESSING_PARAMS[ALGO_OTSU]["blur"]["values"]
+    return [{"blur": v} for v in (values[0], values[1], values[-1])]
+
+
+# ---------------------------------------------------------------------------
 # 알고리즘별 실험 표: (CSV 줄 만들기, 그리드 대표 파라미터). None 은 담당자가 채울 자리
 #   CSV 줄은 base_row(case, params, cnr값) 에 05 7.3 보조 지표 열을 더해 만든다. 기준선 줄을 먼저 둔다
 # ---------------------------------------------------------------------------
@@ -272,7 +309,7 @@ Experiment = tuple[Callable[[list[dict]], list[dict]], Callable[[], list[dict]]]
 EXPERIMENTS: dict[str, Optional[Experiment]] = {
     ALGO_CLAHE: (clahe_rows, clahe_grid_params),  # D
     ALGO_MEDIAN: (median_rows, median_grid_params),  # A
-    ALGO_OTSU: None,  # B
+    ALGO_OTSU: (otsu_rows, otsu_grid_params),  # B
     ALGO_CANNY: None,  # C
 }
 
