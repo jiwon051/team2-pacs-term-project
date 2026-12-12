@@ -623,10 +623,21 @@ def get_report(user, assignment_id: str) -> dict:
 
 # === C 구역 === 케이스 등록·번호표(meta/counters), 정답 확정·수정(answer_keys), 피드백 코멘트(feedback), 피드백 대기·완료 업무
 from pacs.ai_model import run_inference
+from pacs.config import (
+    CASE_READY,
+    LABEL_NORMAL,
+    LABEL_PNEUMONIA,
+    LABELS,
+    ZONE_NAMES,
+)
 from pacs.dicom_io import DicomValidationError, read_dicom
+from pacs.grading import boxes_zones, sort_zones
+from pacs.roi import round_half_up
 from pacs.storage import delete_case_files, save_case_files
 
 MSG_DUPLICATE_CASE = "이미 등록된 영상입니다: {case_id}"
+MSG_EMPTY_PNEUMONIA_BOXES = "폐렴 의심이면 박스를 1개 이상 입력해 주세요."
+MSG_ANSWER_LOCKED = "제출된 답안이 있어 정답을 고칠 수 없습니다."
 
 
 def _allocate_case_id() -> str:
@@ -735,6 +746,194 @@ def register_case(
         "view_png_bytes": parsed["view_png_bytes"],
         "ai_result": ai_result,
     }
+
+
+def make_answer_explanation(label: str, zones: Optional[list[str]] = None) -> str:
+    """정해진 RSNA 기준 해설 문장을 만든다 (05 계산·처리 규칙 13.3장)."""
+    if label == LABEL_NORMAL:
+        return "정답: 정상 (RSNA 판독자 라벨 기준)"
+    ordered = sort_zones(zones or [])
+    zone_text = ", ".join(ZONE_NAMES[z] for z in ordered)
+    return f"정답: 폐렴 의심 · 음영 위치: {zone_text} 구역 (RSNA 판독자 라벨 기준)"
+
+
+def _normalize_answer_boxes(
+    label: str,
+    boxes: Optional[list[dict]],
+    width: Optional[int],
+    height: Optional[int],
+) -> list[dict]:
+    """정답 판단과 박스 좌표를 검사하고 0.5 올림 정수로 정리한다 (05 3.2·13.2·13.3장)."""
+    if label not in LABELS:
+        raise ValueError("판단(정상 / 폐렴 의심)을 골라 주세요.")
+    if label == LABEL_NORMAL:
+        return []
+
+    raw_boxes = list(boxes or [])
+    if not raw_boxes:
+        raise ValueError(MSG_EMPTY_PNEUMONIA_BOXES)
+
+    clean_boxes: list[dict] = []
+    for box in raw_boxes:
+        x = round_half_up(float(box["x"]))
+        y = round_half_up(float(box["y"]))
+        w = round_half_up(float(box["w"]))
+        h = round_half_up(float(box["h"]))
+        if w <= 0 or h <= 0 or x < 0 or y < 0:
+            raise ValueError("박스 좌표와 크기는 0 이상의 정수여야 합니다.")
+        if width is not None and height is not None:
+            if x + w > int(width) or y + h > int(height):
+                raise ValueError("박스가 영상 범위를 벗어났습니다.")
+        clean_boxes.append({"x": x, "y": y, "w": w, "h": h})
+    return clean_boxes
+
+
+@db_function
+def get_case(user, case_id: str) -> Optional[dict]:
+    """지도자 화면(S-08 등)에서 케이스 단건 정보를 읽는다."""
+    check_role(user, ROLE_INSTRUCTOR)
+    return _get(CASES, case_id)
+
+
+@db_function
+def get_answer_key(user, case_id: str, assignment_id: Optional[str] = None) -> Optional[dict]:
+    """정답을 읽는다. 지도자는 이력 포함 전체, 실습생은 채점·피드백 완료 배정일 때 이력 제외하고 읽는다."""
+    check_role(user, ROLE_INSTRUCTOR, ROLE_STUDENT)
+    if user["role"] == ROLE_STUDENT:
+        assignment = _get(ASSIGNMENTS, assignment_id) if assignment_id else None
+        if assignment is None or assignment.get("case_id") != case_id:
+            raise PermissionDenied()
+        check_view_answer(user, assignment)
+
+    doc = _get(ANSWER_KEYS, case_id)
+    if doc is not None and user["role"] == ROLE_STUDENT:
+        doc.pop("history", None)
+    return doc
+
+
+@db_function
+def confirm_answer_key(
+    user,
+    case_id: str,
+    label: str,
+    boxes: Optional[list[dict]] = None,
+    ai_draft_used: bool = False,
+    ai_boxes_edited: int = 0,
+) -> dict:
+    """정답 대기 케이스의 정답을 확정하고 케이스 상태를 접수(ready)로 바꾼다 (05 13.2·16.2장, R-05)."""
+    check_role(user, ROLE_INSTRUCTOR)
+    if label not in LABELS:
+        raise ValueError("판단(정상 / 폐렴 의심)을 골라 주세요.")
+
+    def work(tx):
+        case_ref = _ref(CASES, case_id)
+        case = _get_in_tx(tx, case_ref)
+        if case is None:
+            raise InvalidState(MSG_NOT_FOUND)
+        if case.get("status") != CASE_PENDING_ANSWER:
+            raise InvalidState(state_message(case.get("status")))
+        check_transition(user, CASE_PENDING_ANSWER, CASE_READY)
+
+        answer_ref = _ref(ANSWER_KEYS, case_id)
+        if _get_in_tx(tx, answer_ref) is not None:
+            raise InvalidState(state_message(CASE_READY))
+
+        width = case.get("width")
+        height = case.get("height")
+        clean_boxes = _normalize_answer_boxes(label, boxes, width, height)
+        zones = boxes_zones(clean_boxes, width, height) if label == LABEL_PNEUMONIA else []
+        explanation = make_answer_explanation(label, zones)
+        used = bool(ai_draft_used)
+
+        answer_doc = {
+            "label": label,
+            "boxes": clean_boxes,
+            "zones": zones,
+            "explanation": explanation,
+            "ai_draft_used": used,
+            "ai_boxes_edited": int(ai_boxes_edited) if used else 0,
+            "locked": False,
+            "updated_by": user["uid"],
+            "updated_at": SERVER_TIME,
+            "history": [],
+        }
+        tx.set(answer_ref, answer_doc)
+        _set_status(tx, user, case_ref, case, CASE_READY)
+        return {"id": case_id, **answer_doc}
+
+    return run_transaction(work)
+
+
+@db_function
+def update_answer_key(
+    user,
+    case_id: str,
+    label: str,
+    boxes: Optional[list[dict]] = None,
+) -> dict:
+    """접수 상태이고 잠기지 않은 케이스의 정답을 수정하고 이전 내용을 history 에 백업한다 (05 15장, R-27)."""
+    check_role(user, ROLE_INSTRUCTOR)
+    if label not in LABELS:
+        raise ValueError("판단(정상 / 폐렴 의심)을 골라 주세요.")
+
+    def work(tx):
+        case_ref = _ref(CASES, case_id)
+        case = _get_in_tx(tx, case_ref)
+        if case is None:
+            raise InvalidState(MSG_NOT_FOUND)
+        if case.get("status") != CASE_READY:
+            raise InvalidState(state_message(case.get("status")))
+
+        answer_ref = _ref(ANSWER_KEYS, case_id)
+        old_answer = _get_in_tx(tx, answer_ref)
+        if old_answer is None:
+            raise InvalidState(MSG_NOT_FOUND)
+        if old_answer.get("locked"):
+            raise InvalidState(MSG_ANSWER_LOCKED)
+
+        width = case.get("width")
+        height = case.get("height")
+        clean_boxes = _normalize_answer_boxes(label, boxes, width, height)
+        zones = boxes_zones(clean_boxes, width, height) if label == LABEL_PNEUMONIA else []
+        explanation = make_answer_explanation(label, zones)
+
+        history = list(old_answer.get("history") or [])
+        history.append(
+            {
+                "label": old_answer.get("label"),
+                "boxes": [dict(b) for b in (old_answer.get("boxes") or [])],
+                "zones": list(old_answer.get("zones") or []),
+                "explanation": old_answer.get("explanation", ""),
+                "updated_by": old_answer.get("updated_by"),
+                "updated_at": old_answer.get("updated_at"),
+            }
+        )
+
+        update_fields = {
+            "label": label,
+            "boxes": clean_boxes,
+            "zones": zones,
+            "explanation": explanation,
+            "updated_by": user["uid"],
+            "updated_at": SERVER_TIME,
+            "history": history,
+        }
+        tx.update(answer_ref, update_fields)
+        return {
+            "id": case_id,
+            "label": label,
+            "boxes": clean_boxes,
+            "zones": zones,
+            "explanation": explanation,
+            "ai_draft_used": bool(old_answer.get("ai_draft_used", False)),
+            "ai_boxes_edited": int(old_answer.get("ai_boxes_edited", 0)),
+            "locked": False,
+            "updated_by": user["uid"],
+            "updated_at": SERVER_TIME,
+            "history": history,
+        }
+
+    return run_transaction(work)
 
 
 # === D 구역 === 과제 열기(배정 -> 판독 중), 임시 저장(draft), 처리 이력(processing_logs)
