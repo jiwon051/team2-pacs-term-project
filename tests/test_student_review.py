@@ -25,14 +25,15 @@ def opened(status=IN_REVIEW, draft=None):
                      "width": 64, "height": 64}}
 
 
-def open_review(monkeypatch, open_assignment, calls=None):
-    """실습생으로 로그인해 판독 화면을 연다. calls 에 저장·제출 호출을 모은다."""
+def open_review(monkeypatch, open_assignment, calls=None, logs=()):
+    """실습생으로 로그인해 판독 화면을 연다. calls 에 저장·제출 호출을 모은다. logs 는 처리 이력."""
     calls = calls if calls is not None else []
     monkeypatch.setattr(auth, "login", lambda email, password, get_user: dict(STUDENT))
     monkeypatch.setattr(db, "list_my_worklist", lambda user: {tab: [] for tab in STUDENT_TABS})
     monkeypatch.setattr(db, "open_assignment", open_assignment)
     monkeypatch.setattr(db, "save_draft", lambda user, aid, draft: calls.append(("save", aid, draft)))
     monkeypatch.setattr(db, "submit_attempt", lambda user, aid, image: calls.append(("submit", aid, image.shape)))
+    monkeypatch.setattr(db, "list_processing_logs", lambda user, aid: list(logs))
     monkeypatch.setattr(storage, "load_gray_image", lambda path, base_dir=None: IMAGE)
     app = AppTest.from_file(APP_FILE, default_timeout=30).run()
     app.text_input[0].input("a@test.com")
@@ -125,3 +126,84 @@ def test_submit_confirm_saves_then_submits(monkeypatch):
     app.run()
     assert [c[0] for c in calls] == ["save", "submit"]
     assert calls[1] == ("submit", AID, (64, 64))
+
+
+# --- 2단계: 영상 처리·처리 결과 저장·처리 이력 (06 5.6·8.4, R-10·R-11) ---
+LOG = {"algorithm": "median", "params": {"kernel": 5}, "roi": {"x": 1, "y": 2, "w": 3, "h": 4},
+       "result_path": "results/CXR-007_log1.png", "created_at": None}
+
+
+def layouts(app):
+    """보기 방식 radio 의 선택지 (처리를 적용했을 때만 있다)."""
+    return [r.options for r in app.radio if "나란히" in r.options]
+
+
+def test_choosing_processing_applies_and_records_it(monkeypatch):
+    """CLAHE를 고르면 기본값으로 바로 적용되고, 보기 방식이 생기고, [임시 저장] 때 사용한 처리로 넘어간다."""
+    calls = []
+    app = open_review(monkeypatch, lambda user, aid: opened(), calls)
+    assert not layouts(app)  # 처리 전에는 보기 방식이 없다
+    app.selectbox[0].set_value("clahe").run()
+    assert not app.exception
+    assert layouts(app) == [["나란히", "원본", "처리 결과"]]
+    app.select_slider[0].set_value(3.0).run()
+    button(app, "임시 저장").click()
+    app.run()
+    assert calls[0][2]["processing"] == [{"algorithm": "clahe", "params": {"clip_limit": 3.0, "tile": 8}}]
+
+
+def test_canny_low_not_below_high_is_not_applied(monkeypatch):
+    """Canny 하위 임계값 ≥ 상위 임계값이면 문구를 보여 주고 적용하지 않는다 (05 9.2)."""
+    app = open_review(monkeypatch, lambda user, aid: opened())
+    app.selectbox[0].set_value("canny").run()
+    app.slider[0].set_value(150).run()  # low = high = 150
+    assert app.error[0].value == "하위 임계값은 상위 임계값보다 작아야 합니다."
+    assert not layouts(app)
+    assert button(app, "저장").disabled
+
+
+@pytest.mark.parametrize("returned, kind, message", [
+    ("log1", "success", "처리 결과를 저장했습니다."),
+    (None, "info", "같은 설정의 처리 결과가 이미 저장되어 있습니다."),
+])
+def test_save_result_sends_setting_and_roi(monkeypatch, returned, kind, message):
+    """처리 [저장]은 지금 설정과 ROI로 save_processing_result 를 부르고 결과에 맞는 문구를 보여 준다 (06 4.8)."""
+    saved = []
+
+    def fake_save(user, aid, image, algorithm, params, roi):
+        """가짜 저장."""
+        saved.append((aid, image.shape, algorithm, params, roi))
+        return returned
+
+    monkeypatch.setattr(db, "save_processing_result", fake_save)
+    app = open_review(monkeypatch, lambda user, aid: opened(draft=DRAFT))
+    assert button(app, "저장").disabled  # 처리 없음
+    app.selectbox[0].set_value("median").run()
+    button(app, "저장").click()
+    app.run()
+    assert saved == [(AID, (64, 64), "median", {"kernel": 3}, DRAFT["roi"])]
+    assert getattr(app, kind)[0].value == message
+
+
+def test_reset_clears_processing_but_keeps_roi(monkeypatch):
+    """[화면 초기화]는 처리를 해제하고 ROI·기준 처리는 그대로 둔다 (06 5.2·6장)."""
+    app = open_review(monkeypatch, lambda user, aid: opened(draft=DRAFT))
+    app.selectbox[0].set_value("otsu").run()
+    button(app, "화면 초기화").click()
+    app.run()
+    assert app.selectbox[0].value is None
+    assert not layouts(app)
+    assert app.caption[-1].value == "ROI x 10, y 10, w 20, h 20 · 평균 100.0 · 표준편차 0.0 · 기준 원본"
+
+
+def test_history_reapply_restores_setting_and_roi(monkeypatch):
+    """처리 이력 줄을 고르면 [이 설정 다시 적용]이 생기고, 누르면 설정·저장된 ROI·기준 처리를 되살린다 (R-11)."""
+    app = open_review(monkeypatch, lambda user, aid: opened(), logs=[LOG])
+    app.session_state[f"s03_{AID}_history"] = {"selection": {"rows": [0], "columns": [], "cells": []}}
+    app.run()
+    button(app, "이 설정 다시 적용").click()
+    app.run()
+    assert not app.exception
+    assert app.selectbox[0].value == "median"
+    assert app.select_slider[0].value == 5
+    assert app.caption[-1].value == "ROI x 1, y 2, w 3, h 4 · 평균 100.0 · 표준편차 0.0 · 기준 Median (kernel 5)"

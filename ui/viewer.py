@@ -22,6 +22,10 @@ View = tuple[float, float, float, float]  # (x0, x1, y0, y1), x0 < x1, y0 < y1
 
 MODE_ZOOM = "확대"
 MODE_PAN = "이동"
+LAYOUT_SIDE = "나란히"
+LAYOUT_ORIGINAL = "원본"
+LAYOUT_PROCESSED = "처리 결과"
+LAYOUTS = (LAYOUT_SIDE, LAYOUT_ORIGINAL, LAYOUT_PROCESSED)  # 06 5.2 보기 방식
 
 
 # ---------------------------------------------------------------------------
@@ -203,6 +207,7 @@ def render_viewer(
     roi: dict | None = None,
     checked_zones: Sequence[str] | None = None,
     zone_grid: bool = False,
+    original: np.ndarray | None = None,
 ) -> None:
     """도구 막대와 영상을 그린다.
 
@@ -214,6 +219,8 @@ def render_viewer(
     answer_boxes·ai_boxes: None이면 그 표시를 쓰지 않는 화면, 목록이면 그린다 (AI 박스는 conf 필요).
         AI 박스는 부르는 쪽이 임계값 이상만 걸러서 준다 (06 5.5, 05 12장).
     checked_zones·zone_grid: S-04에서 내가 체크한 구역 코드 목록과 구역 경계선 표시 여부.
+    original: 처리를 적용했을 때 넘기는 보기용 영상(image가 처리 결과). 주면 보기 방식 [나란히 / 원본 / 처리 결과]가 생기고,
+        나란히는 두 영상을 같은 확대 범위로 좌우에 놓는다 (06 5.2·5.3).
     """
     height, width = image.shape[:2]
     view_key, shape_key, draw_key = f"{key}_view", f"{key}_shape", f"{key}_draws"
@@ -235,18 +242,20 @@ def render_viewer(
 
     draw_mode = f"{draw} 그리기" if draw else None
     modes = [MODE_ZOOM, MODE_PAN] + ([draw_mode] if draw_mode else [])
-    col_mode, col_out, col_reset = st.columns([3, 1, 1])
+    cols = st.columns([3, 1, 1, 3] if original is not None else [3, 1, 1])
+    col_mode, col_out, col_reset = cols[:3]
     mode = col_mode.radio("모드", modes, horizontal=True, key=f"{key}_mode", label_visibility="collapsed")
+    panes = [(image, process_label)]
+    if original is not None:  # 보기 방식은 처리를 적용했을 때만 보인다
+        layout = cols[3].radio("보기 방식", LAYOUTS, horizontal=True, key=f"{key}_layout", label_visibility="collapsed")
+        panes = {LAYOUT_SIDE: [(original, None), (image, process_label)], LAYOUT_ORIGINAL: [(original, None)],
+                 LAYOUT_PROCESSED: panes}[layout]
     col_out.button(
         "축소", key=f"{key}_out", disabled=view == full_view(width, height),
         on_click=lambda: _set_view(zoom_out(view, width, height)),
     )
     col_reset.button("화면 초기화", key=f"{key}_reset", on_click=_reset)
 
-    fig = build_figure(
-        image, view, case_id=case_id, projection=projection, process_label=process_label,
-        answer_boxes=answer_boxes, ai_boxes=ai_boxes, roi=roi, checked_zones=checked_zones, zone_grid=zone_grid,
-    )
     # 스타일 요소는 모드와 상관없이 항상 두어서 모드를 바꿔도 영상 위치가 밀리지 않게 한다
     pan_css = (
         ".nsewdrag{cursor:move !important}.select-outline,.selectionlayer,.outline-controllers{display:none !important}"
@@ -254,17 +263,23 @@ def render_viewer(
         else ""
     )
     st.markdown(f"<style>{pan_css}</style>", unsafe_allow_html=True)
-    if mode == MODE_PAN:  # 이동 모드: 드래그 박스·선택 영역을 숨긴다
-        fig.update_layout(newselection={"line": {"color": "rgba(0,0,0,0)", "width": 1}}, activeselection={"opacity": 0})
-    chart_key = f"{key}_chart_{mode}_{[round(v, 1) for v in view]}_{st.session_state[draw_key]}"
-    event = st.plotly_chart(
-        fig, key=chart_key, on_select="rerun", selection_mode="box", width="stretch",
-        config={"displayModeBar": False},  # Plotly 도구 막대를 통째로 숨긴다 (귀퉁이 글자를 가리지 않게)
-    )
+    chart_key = f"{key}_chart_{mode}_{len(panes)}_{[round(v, 1) for v in view]}_{st.session_state[draw_key]}"
+    boxes = []
+    for i, (col, (pane, label)) in enumerate(zip(st.columns(len(panes)), panes)):  # 나란히는 같은 view를 쓰므로 함께 움직인다
+        fig = build_figure(
+            pane, view, case_id=case_id, projection=projection, process_label=label,
+            answer_boxes=answer_boxes, ai_boxes=ai_boxes, roi=roi, checked_zones=checked_zones, zone_grid=zone_grid,
+        )
+        if mode == MODE_PAN:  # 이동 모드: 드래그 박스·선택 영역을 숨긴다
+            fig.update_layout(newselection={"line": {"color": "rgba(0,0,0,0)", "width": 1}}, activeselection={"opacity": 0})
+        event = col.plotly_chart(
+            fig, key=f"{chart_key}_{i}_{label is None}", on_select="rerun", selection_mode="box", width="stretch",
+            config={"displayModeBar": False},  # Plotly 도구 막대를 통째로 숨긴다 (귀퉁이 글자를 가리지 않게)
+        )
+        boxes = boxes or event["selection"]["box"]
     legend = _legend(answer_boxes, ai_boxes, roi, draw == "ROI", checked_zones, zone_grid)
     st.markdown(legend or "&nbsp;", unsafe_allow_html=True)  # 06 5.5: 범례 줄은 항상 둔다
 
-    boxes = event["selection"]["box"]
     if not boxes:
         return
     xs, ys = boxes[-1]["x"], boxes[-1]["y"]  # 여러 개가 넘어오면 마지막 것만 쓴다
