@@ -62,7 +62,8 @@ def test_processing_defaults_are_allowed_values():
 
 
 def test_experiment_constants_match_rule():
-    """비교 실험 경로가 프로젝트 규칙서 5.1, Canny 조합이 계산·처리 규칙 7.3과 같고 앱 허용 범위 안인지 확인한다."""
+    """비교 실험 경로가 프로젝트 규칙서 5.1, Canny 조합·Sobel 크기가 계산·처리 규칙 7.3과 같고 앱 허용 범위 안인지 확인한다."""
+    assert config.EXPERIMENT_SOBEL_KSIZE == 3
     assert config.EXPERIMENT_CASES_FILE == "experiments/cases.txt"
     assert config.EXPERIMENT_RESULTS_DIR == "experiments/results"
     assert config.EXPERIMENT_CANNY_PARAMS == {

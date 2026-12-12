@@ -33,6 +33,7 @@ from pacs.config import (  # noqa: E402
     ALGO_MEDIAN,
     ALGO_OTSU,
     ALGORITHM_NAMES,
+    EXPERIMENT_SOBEL_KSIZE,
     LABEL_NAMES,
     LABEL_PNEUMONIA,
     OVERLAY_ROI,
@@ -226,6 +227,44 @@ def clahe_grid_params() -> list[dict]:
 
 
 # ---------------------------------------------------------------------------
+# Median (A)
+# ---------------------------------------------------------------------------
+def border_mask(height: int, width: int) -> np.ndarray:
+    """ROI 크기의 마스크에서 안쪽 가장자리 1픽셀 줄(네 변)만 True 로 둔다. 모서리는 한 번만 센다."""
+    mask = np.ones((height, width), dtype=bool)
+    mask[1:-1, 1:-1] = False
+    return mask
+
+
+def edge_sobel_mean(image: np.ndarray, roi: dict) -> float:
+    """영상 전체의 Sobel 기울기 크기 √(gx²+gy²)를 ROI 테두리 픽셀에서 평균한다 (소수 둘째 자리, 05 7.3)."""
+    gx = cv2.Sobel(image, cv2.CV_64F, 1, 0, ksize=EXPERIMENT_SOBEL_KSIZE)
+    gy = cv2.Sobel(image, cv2.CV_64F, 0, 1, ksize=EXPERIMENT_SOBEL_KSIZE)
+    magnitude = _roi_pixels(np.hypot(gx, gy), roi)  # ROI 만 잘라 계산하면 테두리 값이 달라져서 전체에서 계산한 뒤 자른다
+    return round_to(magnitude[border_mask(*magnitude.shape)].mean(), "0.01")
+
+
+def median_rows(cases: list[dict]) -> list[dict]:
+    """Median kernel 마다 CNR, 반대편 ROI 표준편차, 음영 ROI 테두리 Sobel 평균을 낸다."""
+    def row(case, params, image):
+        """한 줄: 공통 열 + Median 보조 지표."""
+        return {**base_row(case, params, cnr(image, case["lesion"], case["other"])),
+                "반대편 ROI 표준편차": roi_stats(image, case["other"])["std"],
+                "음영 ROI 테두리 Sobel 평균": edge_sobel_mean(image, case["lesion"])}
+
+    rows = [row(c, None, c["image"]) for c in cases]  # 기준선을 첫 줄에 (05 7.3)
+    for params in combos(ALGO_MEDIAN):
+        for c in cases:
+            rows.append(row(c, params, apply_processing(c["image"], ALGO_MEDIAN, params)))
+    return rows
+
+
+def median_grid_params() -> list[dict]:
+    """그리드 대표 파라미터: kernel 값 전부 (3·5·7)."""
+    return [{"kernel": v} for v in PROCESSING_PARAMS[ALGO_MEDIAN]["kernel"]["values"]]
+
+
+# ---------------------------------------------------------------------------
 # Otsu (B)
 # ---------------------------------------------------------------------------
 def otsu_threshold(image: np.ndarray, blur: int) -> float:
@@ -269,7 +308,7 @@ def otsu_grid_params() -> list[dict]:
 Experiment = tuple[Callable[[list[dict]], list[dict]], Callable[[], list[dict]]]
 EXPERIMENTS: dict[str, Optional[Experiment]] = {
     ALGO_CLAHE: (clahe_rows, clahe_grid_params),  # D
-    ALGO_MEDIAN: None,  # A
+    ALGO_MEDIAN: (median_rows, median_grid_params),  # A
     ALGO_OTSU: (otsu_rows, otsu_grid_params),  # B
     ALGO_CANNY: None,  # C
 }
