@@ -8,7 +8,7 @@ from pathlib import Path
 import pandas as pd
 import streamlit as st
 
-from pacs import db
+from pacs import db, storage
 from pacs.config import (
     ANSWER_FILTER_NONE,
     ANSWER_PAGE,
@@ -40,6 +40,7 @@ MSG_CANCELLED = "배정을 취소했습니다."
 CONFIRM_CANCEL = ("{name}의 {case_id} 배정을 취소합니다. 취소한 배정은 실습생에게 보이지 않으며, "
     "나중에 다시 배정할 수 있습니다. 취소할까요?")
 MOCK_LABEL = "모의 데이터"
+PREVIEW_WIDTH = 220  # 케이스 상세 영상 미리보기 폭(px, 06 7.6 "작게")
 CANCEL_LABEL = "배정 취소"
 
 # 검색 칸의 선택지. None 은 "전체"
@@ -157,15 +158,27 @@ def cases_table_key(filters: dict) -> str:
     return f"cases_table_{st.session_state[_TABLE_NO_KEY]}"
 
 
+def show_preview(case: dict) -> None:
+    """보기용 영상 미리보기. 못 읽으면 건너뛴다."""
+    if not case.get("view_path"):
+        return
+    try:
+        st.image(storage.read_file_bytes(case["view_path"]), width=PREVIEW_WIDTH, alt=f"{case['id']} 영상 미리보기")
+    except Exception as e:  # 오류 내용은 로그에만
+        logger.error("instructor_cases.preview case=%s %s(%s)", case["id"], type(e).__name__, e)
+
+
 def show_detail(user: dict, case: dict) -> None:
     """고른 케이스 하나의 정보와 배정 현황을 보여 준다."""
     with st.container(border=True):
         st.subheader(case["id"])
         zones = ", ".join(case["zones"]) or "없음"
         answer = f"{LABEL_NAMES[case['label']]} · 구역 {zones}" if case["label"] else "—"
-        st.table({"촬영 방향": case["view_position"] or "", "등록일": format_time(case["registered_at"]),
-                "상태": status_label(case["status"]), "정답": answer},
-                border="horizontal", width="content", alt="케이스 정보와 정답 요약")
+        with st.container(horizontal=True):
+            show_preview(case)
+            st.table({"촬영 방향": case["view_position"] or "", "등록일": format_time(case["registered_at"]),
+                    "상태": status_label(case["status"]), "정답": answer},
+                    border="horizontal", width="content", alt="케이스 정보와 정답 요약")
         button = "정답 입력" if case["status"] == CASE_PENDING_ANSWER else "정답 보기·수정"
         if st.button(button, key="open_answer"):
             open_page(ANSWER_PAGE, case=case["id"])

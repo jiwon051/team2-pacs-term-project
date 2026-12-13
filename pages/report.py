@@ -5,23 +5,31 @@ from __future__ import annotations
 import logging
 from pathlib import Path
 
+import numpy as np
 import pandas as pd
 import streamlit as st
 
 from pacs import db, storage
+from pacs.ai_model import boxes_over_threshold
 from pacs.config import (
+    AI_DONE,
+    ALGO_CANNY,
     ALGORITHM_NAMES,
+    ALGORITHMS,
     FEEDBACK_DONE,
     HOME_PAGES,
     LABEL_NAMES,
+    PROCESSING_PARAMS,
     ROLE_INSTRUCTOR,
     ROLE_STUDENT,
     STATUS_COLORS,
     STATUS_NAMES,
 )
+from pacs.processing import MSG_CANNY_THRESHOLD, apply_processing
 from pacs.report import NO_VALUE, compare_rows, score_text, zone_names
 from pacs.status import MSG_EMPTY_COMMENT, MSG_LOAD_FAILED, MSG_NOT_FOUND, InvalidState, PermissionDenied
 from ui.common import format_time, require_login
+from ui.viewer import render_viewer
 
 APP_DIR = Path(__file__).resolve().parent.parent
 
@@ -30,6 +38,10 @@ TITLE = "판독 리포트 · {case_id} · {student}"
 MOCK_LABEL = "모의 데이터"
 MSG_NO_FEEDBACK = "아직 피드백 코멘트가 없습니다."
 MSG_FEEDBACK_SAVED = "피드백 코멘트를 저장했습니다."
+BASELINE = "원본"
+PROCESSED = "처리됨: {setting}"  # 05 7.1 처리 영상 위 라벨
+NO_PROCESSING = "없음"
+REPLAY = "내가 본 설정으로 다시 보기"
 
 logger = logging.getLogger(__name__)
 
@@ -41,12 +53,18 @@ def back_link(role: str) -> None:
         st.page_link(path, label="목록으로", icon=":material/arrow_back:")
 
 
-def show_image(case: dict) -> None:
-    """보기용 영상."""
+def _key(aid: str, name: str) -> str:
+    """배정마다 따로 쓰는 session_state 키."""
+    return f"s04_{aid}_{name}"
+
+
+def load_image(case: dict) -> np.ndarray | None:
+    """보기용 영상. 못 읽으면 None."""
     try:
-        st.image(storage.read_file_bytes(case["view_path"]), alt=f"{case['id']} 흉부 X-ray")
+        return storage.load_gray_image(case["view_path"])
     except Exception as e:  # 영상이 없어도 나머지는 보여 준다
-        logger.error("report.show_image case=%s %s(%s)", case.get("id"), type(e).__name__, e)
+        logger.error("report.load_image case=%s %s(%s)", case.get("id"), type(e).__name__, e)
+        return None
 
 
 def card_title(icon: str, text: str) -> None:
@@ -82,7 +100,9 @@ def show_compare(report: dict) -> None:
 
 
 def setting_text(setting: dict) -> str:
-    """처리 설정 글자. 예: CLAHE (clip_limit 2.0, tile 8)"""
+    """처리 설정 글자. 예: CLAHE (clip_limit 2.0, tile 8). 없으면 "원본"."""
+    if not setting:
+        return BASELINE
     params = ", ".join(f"{k} {v}" for k, v in setting.get("params", {}).items())
     return f"{ALGORITHM_NAMES.get(setting['algorithm'], setting['algorithm'])} ({params})"
 
@@ -99,7 +119,7 @@ def show_processing(attempt: dict) -> None:
             "ROI 좌표": f"x {roi['x']}, y {roi['y']}",
             "ROI 크기": f"{roi['w']} × {roi['h']}",
             "평균 · 표준편차": f"{stats.get('mean', NO_VALUE)} · {stats.get('std', NO_VALUE)}",
-            "기준 처리": setting_text(source) if source else "보기용 영상",
+            "기준 처리": setting_text(source),
         })
     info_table(rows, "사용한 처리와 ROI 정보")
 
@@ -127,6 +147,110 @@ def show_details(report: dict) -> None:
         info_table({"정답 판단": LABEL_NAMES.get(answer.get("label"), NO_VALUE),
                     "정답 구역": zone_names(answer.get("zones")),
                     "해설": answer.get("explanation") or NO_VALUE}, "정답과 해설")
+
+
+def ai_boxes(ai: dict | None) -> list[dict]:
+    """임계값 이상 AI 박스. AI가 실패했으면 빈 목록."""
+    if not ai or ai.get("status") != AI_DONE:
+        return []
+    return boxes_over_threshold(ai.get("boxes", []), ai.get("threshold", 0))
+
+
+def replay_setting(attempt: dict) -> tuple[dict | None, dict | None]:
+    """다시 보기의 (ROI, 처리). ROI가 있으면 ROI 기준 처리, 없으면 사용한 처리의 마지막 (05 10.2)."""
+    roi = attempt.get("roi") or None
+    if roi:
+        return roi, attempt.get("roi_source") or None
+    used = attempt.get("processing") or []
+    return None, (used[-1] if used else None)
+
+
+def _set_setting(aid: str, setting: dict | None) -> None:
+    """알고리즘 선택과 파라미터 칸을 설정으로 맞춘다. None이면 처리 없음."""
+    st.session_state[_key(aid, "algo")] = setting["algorithm"] if setting else None
+    for name, value in (setting or {}).get("params", {}).items():
+        st.session_state[_key(aid, f"{setting['algorithm']}_{name}")] = value
+
+
+def _replay(aid: str, attempt: dict) -> None:
+    """[내가 본 설정으로 다시 보기]: 제출 때 ROI를 그리고 그 처리를 다시 적용한다."""
+    roi, setting = replay_setting(attempt)
+    st.session_state[_key(aid, "roi")] = roi
+    _set_setting(aid, setting)
+
+
+def processing_panel(aid: str) -> dict:
+    """영상처리 도구 (저장 안 함, 06 5.6). 없음·잘못된 Canny면 빈 값."""
+    algo = st.selectbox("영상 처리", (None, *ALGORITHMS), key=_key(aid, "algo"),
+                        format_func=lambda a: ALGORITHM_NAMES.get(a, NO_PROCESSING))
+    if algo is None:
+        return {}
+    params = {}
+    for name, spec in PROCESSING_PARAMS[algo].items():
+        key = _key(aid, f"{algo}_{name}")
+        st.session_state.setdefault(key, spec["default"])
+        if "values" in spec:
+            params[name] = st.select_slider(name, spec["values"], key=key)
+        else:
+            params[name] = st.slider(name, spec["min"], spec["max"], key=key)
+    if algo == ALGO_CANNY and params["low"] >= params["high"]:
+        st.error(MSG_CANNY_THRESHOLD)
+        return {}
+    return {"algorithm": algo, "params": params}
+
+
+def show_viewer(report: dict, image: np.ndarray) -> None:
+    """정답·AI 박스·내 체크 구역을 겹친 뷰어와 [내가 본 설정으로 다시 보기] (06 10.2)."""
+    aid, attempt, case = report["assignment"]["id"], report["attempt"], report["case"]
+    with st.container(horizontal=True, vertical_alignment="bottom"):
+        setting = processing_panel(aid)
+        st.button(REPLAY, key=_key(aid, "replay"), on_click=_replay, args=(aid, attempt),
+                  icon=":material/history:")
+    shown = apply_processing(image, setting["algorithm"], setting["params"]) if setting else image
+
+    def on_reset() -> None:
+        """[화면 초기화]: 처리를 해제한다. ROI는 그대로 둔다 (06 5.2)."""
+        st.session_state[_key(aid, "algo")] = None
+
+    render_viewer(
+        shown, "s04_viewer", case_id=case["id"], projection=case.get("view_position") or "", on_reset=on_reset,
+        process_label=PROCESSED.format(setting=setting_text(setting)) if setting else None,
+        original=image if setting else None,
+        answer_boxes=(report["answer"] or {}).get("boxes") or [], ai_boxes=ai_boxes(report["ai"]),
+        roi=st.session_state.get(_key(aid, "roi")), checked_zones=attempt.get("zones") or [], zone_grid=True,
+    )
+
+
+def roi_text(roi: dict | None) -> str:
+    """ROI 좌표 글자."""
+    return f"x {roi['x']}, y {roi['y']}, w {roi['w']}, h {roi['h']}" if roi else NO_VALUE
+
+
+def show_history(user: dict, aid: str) -> None:
+    """처리 이력: 줄을 고르면 저장된 처리 결과 영상 (06 10.3)."""
+    with st.container(border=True):
+        card_title("history", "처리 이력")
+        try:
+            logs = db.list_processing_logs(user, aid)
+        except Exception as e:
+            logger.error("report.history aid=%s %s(%s)", aid, type(e).__name__, e)
+            st.error(MSG_LOAD_FAILED)
+            return
+        if not logs:
+            st.caption(NO_VALUE)
+            return
+        rows = [{"처리": setting_text(log), "ROI": roi_text(log.get("roi")), "저장 시각": format_time(log.get("created_at"))}
+                for log in logs]
+        event = st.dataframe(rows, hide_index=True, on_select="rerun", selection_mode="single-row",
+                             key=_key(aid, "history"))
+        if not event.selection.rows:
+            return
+        log = logs[event.selection.rows[0]]
+        try:
+            st.image(storage.load_gray_image(log["result_path"]), caption=setting_text(log), width=400)
+        except Exception as e:
+            logger.error("report.history_image aid=%s %s(%s)", aid, type(e).__name__, e)
+            st.error(MSG_LOAD_FAILED)
 
 
 def show_feedback(report: dict, user: dict | None = None) -> None:
@@ -221,16 +345,18 @@ def main() -> None:
         st.badge(STATUS_NAMES.get(status, status), color=STATUS_COLORS.get(status, "gray"))
         if report["attempt"].get("is_mock"):
             st.badge(MOCK_LABEL, color="orange")
-    left, right = st.columns([1, 2])
+    left, right = st.columns([3, 2])
     with left.container(border=True, height="stretch"):
         card_title("radiology", "영상")
-        if case.get("view_path"):
-            show_image(case)
+        image = load_image(case) if case.get("view_path") else None
+        if image is not None:
+            show_viewer(report, image)
     with right:
         show_compare(report)
         show_score(report["attempt"]["score"])
     show_details(report)
     show_feedback(report, user)
+    show_history(user, report["assignment"]["id"])
 
 
 main()
