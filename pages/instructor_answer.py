@@ -146,17 +146,12 @@ def _init_case_state(
     return label_key, boxes_key, draft_used_key, draft_rows_key, ver_key
 
 
-def _set_busy(busy_key: str) -> None:
-    """버튼 클릭 콜백에서 작업 중 플래그를 먼저 켠다."""
-    st.session_state[busy_key] = True
-
-
 def _render_case_selector(user: dict) -> None:
     """주소 파라미터(?case=) 없이 들어왔을 때 정답 대기 케이스 선택 상자를 보여준다."""
     st.title("정답 입력")
     st.info("AI 초안은 참고용입니다. 정답 확정 책임은 지도자에게 있습니다.")
 
-    pending_cases = db.list_cases(user, status=CASE_PENDING_ANSWER)
+    pending_cases = db.list_cases(user, status=CASE_PENDING_ANSWER)["rows"]
     if not pending_cases:
         st.info("정답 대기 케이스가 없습니다.")
         if st.button("케이스 목록으로 이동"):
@@ -266,8 +261,6 @@ def main() -> None:
     label_key, boxes_key, draft_used_key, draft_rows_key, ver_key = _init_case_state(
         case_id, is_pending, answer
     )
-    busy_key = f"s08_busy_{case_id}"
-    is_busy = bool(st.session_state.get(busy_key, False))
 
     st.title(f"정답 입력 · {case_id}")
     st.info("AI 초안은 참고용입니다. 정답 확정 책임은 지도자에게 있습니다.")
@@ -300,9 +293,6 @@ def main() -> None:
                     "AI 다시 실행",
                     key=f"s08_rerun_ai_{case_id}",
                     width="stretch",
-                    disabled=is_busy,
-                    on_click=_set_busy,
-                    args=(busy_key,),
                 ):
                     try:
                         with st.spinner("AI 추론을 다시 실행하는 중입니다..."):
@@ -314,15 +304,12 @@ def main() -> None:
                     except Exception as exc:
                         logger.error("instructor_answer.rerun_ai case=%s %s(%s)", case_id, type(exc).__name__, exc)
                         st.error("AI 다시 실행 중 오류가 발생했습니다.")
-                    finally:
-                        st.session_state[busy_key] = False
 
             draft_btn_col = btn_cols[1] if is_pending else btn_cols[0]
             if draft_btn_col.button(
                 "AI 초안 불러오기",
                 key=f"s08_load_draft_{case_id}",
                 width="stretch",
-                disabled=is_busy,
             ):
                 draft = draft_from_ai(ai_result)
                 if draft is None:
@@ -348,11 +335,11 @@ def main() -> None:
             format_func=lambda code: LABEL_NAMES[code],
             key=label_key,
             horizontal=True,
-            disabled=is_locked or is_busy,
+            disabled=is_locked,
         )
 
         # 판단이 '정상'이거나 잠금 상태이면 박스 표 비활성화 (06 9.3)
-        boxes_disabled = is_locked or is_busy or (selected_label == LABEL_NORMAL)
+        boxes_disabled = is_locked or (selected_label == LABEL_NORMAL)
 
         st.markdown("**정답 박스 표**")
         current_boxes: list[dict[str, Any]] = st.session_state.get(boxes_key, [])
@@ -408,7 +395,7 @@ def main() -> None:
                 """정답 확정 전 확인 창(06 4.5)을 띄운다."""
                 st.write(MSG_CONFIRM_PROMPT)
                 c_cancel, c_ok = st.columns(2)
-                if c_cancel.button("취소", width="stretch", key=f"s08_dialog_cancel_{case_id}", disabled=is_busy):
+                if c_cancel.button("취소", width="stretch", key=f"s08_dialog_cancel_{case_id}"):
                     st.session_state.pop(confirm_flag_key, None)
                     st.rerun()
                 if c_ok.button(
@@ -416,9 +403,6 @@ def main() -> None:
                     type="primary",
                     width="stretch",
                     key=f"s08_dialog_ok_{case_id}",
-                    disabled=is_busy,
-                    on_click=_set_busy,
-                    args=(busy_key,),
                 ):
                     try:
                         _execute_confirm(
@@ -436,8 +420,6 @@ def main() -> None:
                             getattr(exc, "message", str(exc)),
                         )
                         st.rerun()
-                    finally:
-                        st.session_state[busy_key] = False
 
             if is_pending:
                 if st.button(
@@ -445,7 +427,6 @@ def main() -> None:
                     type="primary",
                     width="stretch",
                     key=f"s08_btn_confirm_{case_id}",
-                    disabled=is_busy,
                 ):
                     if selected_label is None:
                         st.error(MSG_MISSING_LABEL)
@@ -466,9 +447,6 @@ def main() -> None:
                     type="primary",
                     width="stretch",
                     key=f"s08_btn_update_{case_id}",
-                    disabled=is_busy,
-                    on_click=_set_busy,
-                    args=(busy_key,),
                 ):
                     try:
                         if selected_label is None:
@@ -490,8 +468,6 @@ def main() -> None:
                                 st.rerun()
                     except (InvalidState, PermissionDenied, ValueError) as exc:
                         st.error(getattr(exc, "message", str(exc)))
-                    finally:
-                        st.session_state[busy_key] = False
 
     with right_col:
         ai_boxes_for_viewer = (
