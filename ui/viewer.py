@@ -112,9 +112,9 @@ def _add_zones(fig: go.Figure, width: int, height: int, checked_zones: Sequence[
     fig.add_shape(type="line", x0=mx, x1=mx, y0=-0.5, y1=height - 0.5, line=line)
     for y in (cells["RM"][2], cells["RL"][2]):  # y = H ÷ 3, 2 × H ÷ 3
         fig.add_shape(type="line", x0=-0.5, x1=width - 0.5, y0=y, y1=y, line=line)
-    for code, (x0, _, y0, _) in cells.items():
+    for code, (x0, _, _, y1) in cells.items():  # 칸 왼쪽 아래: 왼쪽 위 귀퉁이 정보와 겹치지 않게 (06 5.4)
         fig.add_annotation(
-            x=x0, y=y0, text=code, showarrow=False, xanchor="left", yanchor="top",
+            x=x0, y=y1, text=code, showarrow=False, xanchor="left", yanchor="bottom",
             font={"color": line["color"], "size": config.VIEWER_CORNER_FONT_SIZE},
         )
 
@@ -164,7 +164,8 @@ def build_figure(
     if roi is not None:
         _add_box(fig, roi, config.OVERLAY_ROI)
     _corner(fig, f"{case_id} / {projection}", 0.01, 0.99, "left", "top")
-    _corner(fig, f"{width} × {height} / {process_label or '원본'}", 0.99, 0.99, "right", "top")
+    # 크기와 처리 상태를 두 줄로: 나란히 보기처럼 칸이 좁아도 왼쪽 위 글자와 겹치지 않게 (06 5.4)
+    _corner(fig, f"{width} × {height}<br>{process_label or '원본'}", 0.99, 0.99, "right", "top")
     _corner(fig, "R", 0.01, 0.5, "left", "middle")
     _corner(fig, "교육용", 0.99, 0.01, "right", "bottom")
     return fig
