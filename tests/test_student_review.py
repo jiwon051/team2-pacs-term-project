@@ -213,15 +213,18 @@ def test_history_reapply_restores_setting_and_roi(monkeypatch):
     assert app.caption[-1].value == "ROI x 1, y 2, w 3, h 4 · 평균 100.0 · 표준편차 0.0 · 기준 Median (kernel 5)"
 
 
-def test_zoom_out_in_mode_group_returns_to_previous_mode(monkeypatch):
-    """모드 묶음의 [축소]는 한 번 넓히는 동작이라 누른 뒤 선택이 바로 전 모드로 돌아간다 (06 5.2)."""
+def test_toolbar_order_and_zoom_out_keeps_mode(monkeypatch):
+    """도구 막대는 [확대 / 이동 / ROI 그리기] [축소] [화면 초기화] 순서이고, [축소]를 눌러도 모드는 그대로다 (06 5.2)."""
     app = open_review(monkeypatch, lambda user, aid: opened())
-    modes = next(g for g in app.button_group if "축소" in g.options)
-    assert list(modes.options) == ["확대", "축소", "이동", "ROI 그리기"]
+    modes = next(g for g in app.button_group if "이동" in g.options)
+    assert list(modes.options) == ["확대", "이동", "ROI 그리기"]
+    labels = [b.label for b in app.button]
+    assert labels.index("축소") < labels.index("화면 초기화")
     modes.set_value("이동").run()
-    next(g for g in app.button_group if "축소" in g.options).set_value("축소").run()
+    button(app, "축소").click()
+    app.run()
     assert not app.exception
-    assert next(g for g in app.button_group if "축소" in g.options).value == "이동"
+    assert next(g for g in app.button_group if "이동" in g.options).value == "이동"
 
 
 def test_processed_label_has_prefix(monkeypatch):

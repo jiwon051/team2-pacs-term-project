@@ -22,7 +22,7 @@ View = tuple[float, float, float, float]  # (x0, x1, y0, y1), x0 < x1, y0 < y1
 
 MODE_ZOOM = "확대"
 MODE_PAN = "이동"
-ZOOM_OUT = "축소"  # 모드가 아니라 누르면 한 번 넓히고 바로 전 모드로 돌아가는 동작
+ZOOM_OUT = "축소"  # 모드가 아니라 누를 때마다 한 번 넓히는 버튼 (06 5.2)
 LAYOUT_SIDE = "나란히"
 LAYOUT_ORIGINAL = "원본"
 LAYOUT_PROCESSED = "처리 결과"
@@ -242,17 +242,12 @@ def render_viewer(
             on_reset()
 
     draw_mode = f"{draw} 그리기" if draw else None
-    modes = [MODE_ZOOM, ZOOM_OUT, MODE_PAN] + ([draw_mode] if draw_mode else [])
-    mode_key, last_key = f"{key}_mode", f"{key}_last_mode"
+    modes = [MODE_ZOOM, MODE_PAN] + ([draw_mode] if draw_mode else [])  # 06 5.2: [확대 / 이동 / ROI 그리기]
+    mode_key = f"{key}_mode"
 
-    def _mode_changed() -> None:
-        """[축소]를 누르면 보이는 범위를 넓히고 선택을 바로 전 모드로 되돌린다. 선택을 풀면 확대로 본다."""
-        chosen = st.session_state[mode_key]
-        if chosen == ZOOM_OUT:
-            _set_view(zoom_out(st.session_state[view_key], width, height))
-            st.session_state[mode_key] = st.session_state.get(last_key, MODE_ZOOM)
-        else:
-            st.session_state[last_key] = chosen or MODE_ZOOM
+    def _zoom_out() -> None:
+        """[축소]: 지금 보이는 범위를 넓힌다 (버튼 콜백용)."""
+        _set_view(zoom_out(st.session_state[view_key], width, height))
     # 스타일 요소는 모드와 상관없이 항상 두어서 모드를 바꿔도 영상 위치가 밀리지 않게 한다 (도구 막대보다 먼저 둬서 막대와 영상 사이를 띄우지 않는다)
     pan_css = (
         ".nsewdrag{cursor:move !important}.select-outline,.selectionlayer,.outline-controllers{display:none !important}"
@@ -265,17 +260,18 @@ def render_viewer(
     panes = {LAYOUT_SIDE: [(original, None), (image, process_label)], LAYOUT_ORIGINAL: [(original, None)]}.get(
         layout, [(image, process_label)]
     )
-    # 한 장일 때는 상자 폭을 영상 폭에 맞춰 [화면 초기화]가 영상 오른쪽 위에 오게 한다 (나란히는 칸 전체)
+    # 한 장일 때는 상자 폭을 영상 폭에 맞춘다 (나란히는 칸 전체)
     viewer = st.container(gap="xsmall", width="stretch" if len(panes) > 1 else int(config.VIEWER_HEIGHT * width / height))
-    bar = viewer.container(horizontal=True, horizontal_alignment="distribute", vertical_alignment="center")  # 06 5.2: 한 줄
-    tools = bar.container(horizontal=True, vertical_alignment="center", width="content")
+    # 06 5.2: 영상 바로 위 한 줄에 [확대 / 이동 / ROI 그리기] [축소] [화면 초기화], 보기 방식
+    tools = viewer.container(horizontal=True, vertical_alignment="center")
     # 붙은 버튼 묶음으로 도구 막대를 버튼 모양으로 맞춘다. 다시 눌러 선택을 풀면 기본값으로 본다
     mode = tools.segmented_control(
-        "모드", modes, default=MODE_ZOOM, key=mode_key, label_visibility="collapsed", on_change=_mode_changed
+        "모드", modes, default=MODE_ZOOM, key=mode_key, label_visibility="collapsed"
     ) or MODE_ZOOM
+    tools.button(ZOOM_OUT, key=f"{key}_zoom_out", on_click=_zoom_out)
+    tools.button("화면 초기화", key=f"{key}_reset", on_click=_reset)
     if original is not None:  # 보기 방식은 처리를 적용했을 때만 보인다. 처음에는 한 장(처리 결과)
         tools.segmented_control("보기 방식", LAYOUTS, default=LAYOUT_PROCESSED, key=layout_key, label_visibility="collapsed")
-    bar.button("화면 초기화", key=f"{key}_reset", on_click=_reset)
 
     chart_key = f"{key}_chart_{mode}_{len(panes)}_{[round(v, 1) for v in view]}_{st.session_state[draw_key]}"
     boxes = []
