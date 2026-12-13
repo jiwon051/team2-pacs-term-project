@@ -282,6 +282,11 @@ def viewer_panel(aid: str, case: dict, image: np.ndarray, setting: dict) -> None
         st.bar_chart(roi_histogram(base, roi), height=160)
 
 
+def back_link() -> None:
+    """내 과제 목록으로 가는 링크 (06 4.7)."""
+    st.page_link(HOME_PAGES[ROLE_STUDENT], label="목록으로", icon=":material/arrow_back:")
+
+
 def main() -> None:
     """판독 화면."""
     user = require_login(ROLE_STUDENT)
@@ -297,13 +302,14 @@ def main() -> None:
         image = storage.load_gray_image(case["view_path"])
     except (PermissionDenied, InvalidState) as e:
         st.error(e.message)
-        st.page_link(HOME_PAGES[ROLE_STUDENT], label="목록으로", icon=":material/arrow_back:")  # 06 4.7
+        back_link()
         return
     except Exception as e:  # 오류 내용은 로그에만
         logger.error("student_review.main uid=%s %s(%s)", user.get("uid"), type(e).__name__, e)
         st.error(MSG_LOAD_FAILED)
         return
 
+    back_link()  # S-04처럼 제목 위에 둔다
     st.title(TITLE.format(case_id=case["id"]))
     left, right = st.columns([1, 2])
     with left:

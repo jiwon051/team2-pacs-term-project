@@ -240,6 +240,12 @@ def test_toolbar_order_and_zoom_out_keeps_mode(monkeypatch):
     assert next(g for g in app.button_group if "이동" in g.options).value == "이동"
 
 
+def test_list_link_above_title(monkeypatch):
+    """판독 화면 제목 위에 S-04처럼 "목록으로" 링크가 있다."""
+    app = open_review(monkeypatch, lambda user, aid: opened())
+    assert [p.proto.label for p in app.get("page_link")] == ["목록으로"]
+
+
 def test_full_view_disables_zoom_out_and_shows_hint(monkeypatch):
     """전체 보기에서는 [축소]가 비활성이고 안내가 보이며, 확대한 뒤에는 [축소]가 켜지고 안내가 사라진다."""
     hint = "확대한 뒤에 이동·축소할 수 있습니다."
