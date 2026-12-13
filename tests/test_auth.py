@@ -11,7 +11,7 @@ from pacs.auth import (
     MSG_WRONG_PASSWORD,
     LoginFailed,
 )
-from pacs.config import ROLE_INSTRUCTOR, ROLE_STUDENT
+from pacs.config import AUTH_CLOCK_SKEW_SEC, ROLE_INSTRUCTOR, ROLE_STUDENT
 
 USERS = {
     "stuA": {"name": "실습생A", "email": "a@test.com", "role": ROLE_STUDENT},
@@ -46,7 +46,8 @@ def firebase(monkeypatch):
         state["sent"] = json
         return FakeResponse(200, {"idToken": f"token-{state['uid']}"})
 
-    def fake_verify(id_token, app=None):
+    def fake_verify(id_token, app=None, clock_skew_seconds=0):
+        state["clock_skew"] = clock_skew_seconds
         return {"uid": id_token.removeprefix("token-")}
 
     monkeypatch.setattr(auth.requests, "post", fake_post)
@@ -138,8 +139,14 @@ def test_get_user_connection_error(firebase):
 
 
 # 토큰 검증 실패
+def test_verify_token_allows_clock_skew(firebase):
+    """토큰 검증에 PC·서버 시계 차이 허용값(AUTH_CLOCK_SKEW_SEC)을 넘긴다 (#103)."""
+    assert auth.verify_token("token-stuA") == "stuA"
+    assert firebase["clock_skew"] == AUTH_CLOCK_SKEW_SEC
+
+
 def test_verify_token_invalid(monkeypatch):
-    def fake_verify(id_token, app=None):
+    def fake_verify(id_token, app=None, clock_skew_seconds=0):
         raise fb_auth.InvalidIdTokenError("잘못된 토큰")
 
     monkeypatch.setattr(auth.fb_auth, "verify_id_token", fake_verify)

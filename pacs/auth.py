@@ -18,6 +18,7 @@ from google.api_core.exceptions import GoogleAPIError
 from google.auth.exceptions import GoogleAuthError
 
 from pacs.config import (
+    AUTH_CLOCK_SKEW_SEC,
     AUTH_TIMEOUT_SEC,
     FIREBASE_CREDENTIALS,
     FIREBASE_SIGN_IN_URL,
@@ -90,7 +91,8 @@ def _error_reason(resp: requests.Response) -> str:
 def verify_token(id_token: str) -> str:
     """idToken을 firebase-admin으로 검증하고 uid를 돌려준다."""
     try:
-        decoded = fb_auth.verify_id_token(id_token, app=_firebase_app())
+        # PC 시계가 조금 느려도 토큰 발급 시각(iat)이 미래로 보여 거절되지 않게 시계 차이를 허용한다
+        decoded = fb_auth.verify_id_token(id_token, app=_firebase_app(), clock_skew_seconds=AUTH_CLOCK_SKEW_SEC)
     except _SERVER_ERRORS as e:
         logger.error("auth.verify_token 토큰 검증 실패: %s", type(e).__name__)
         raise LoginFailed(MSG_CONNECTION) from e
