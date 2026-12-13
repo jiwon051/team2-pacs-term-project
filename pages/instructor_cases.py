@@ -217,13 +217,16 @@ def show_detail(user: dict, case: dict) -> None:
 
 
 def show_pending_notice(count: int) -> None:
-    """정답 대기 케이스 수와 [정답 대기만 보기]를 보여 준다."""
+    """정답 대기 케이스 수와 [정답 대기만 보기]. 걸러진 상태면 [전체 보기]."""
     if count == 0:
         return
     with st.container(horizontal=True, vertical_alignment="center"):
         st.info(PENDING_NOTICE.format(n=count))
-        st.button("정답 대기만 보기", key="only_pending",
-                on_click=lambda: st.session_state.update(f_status=CASE_PENDING_ANSWER))
+        if st.session_state.get("f_status") == CASE_PENDING_ANSWER:
+            st.button("전체 보기", key="show_all", on_click=lambda: st.session_state.update(f_status=None))
+        else:
+            st.button("정답 대기만 보기", key="only_pending",
+                    on_click=lambda: st.session_state.update(f_status=CASE_PENDING_ANSWER))
 
 
 def show_assign(user: dict, students: list[dict], picked: list[dict], job: tuple | None) -> None:
