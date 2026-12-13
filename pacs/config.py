@@ -23,6 +23,7 @@ TEST_PASSWORD = os.getenv("TEST_PASSWORD", "")  # 테스트 계정 공통 비밀
 # 로그인 (Firebase Auth REST API)
 FIREBASE_SIGN_IN_URL = "https://identitytoolkit.googleapis.com/v1/accounts:signInWithPassword"
 AUTH_TIMEOUT_SEC = 10  # 로그인 요청 대기 시간(초)
+AUTH_CLOCK_SKEW_SEC = 10  # 토큰 검증 때 허용하는 PC·서버 시계 차이(초). firebase-admin 허용 범위 0~60
 
 # 영상 폴더 (PACS_DATA_DIR 기준 상대 경로)
 ORIGINALS_DIR = "originals"
