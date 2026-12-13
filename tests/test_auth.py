@@ -43,6 +43,7 @@ def firebase(monkeypatch):
     state = {"uid": "stuA"}
 
     def fake_post(url, params=None, json=None, timeout=None):
+        state["sent"] = json
         return FakeResponse(200, {"idToken": f"token-{state['uid']}"})
 
     def fake_verify(id_token, app=None):
@@ -67,6 +68,13 @@ def test_login_ok(firebase, uid, role):
     assert user["uid"] == uid
     assert user["role"] == role
     assert user["name"] == USERS[uid]["name"]
+
+
+def test_login_strips_email_spaces(firebase):
+    """이메일 앞뒤 공백은 지우고 보내고, 비밀번호는 그대로 보낸다 (#101)."""
+    auth.login("  a@test.com \t", " pw ", get_user)
+    assert firebase["sent"]["email"] == "a@test.com"
+    assert firebase["sent"]["password"] == " pw "
 
 
 # 이메일·비밀번호 틀림
