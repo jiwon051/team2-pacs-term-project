@@ -142,7 +142,7 @@ def _set_setting(aid: str, setting: dict) -> None:
 
 def processing_panel(aid: str) -> dict:
     """① 영상 처리: 알고리즘·파라미터를 고르면 바로 적용할 설정을 돌려준다. 없음·잘못된 Canny면 빈 값 (06 5.6)."""
-    algo = st.selectbox("영상 처리", (None, *ALGORITHMS), key=_key(aid, "algo"),
+    algo = st.selectbox("영상 처리", (None, *ALGORITHMS), key=_key(aid, "algo"), placeholder=NO_PROCESSING,
                         format_func=lambda a: ALGORITHM_NAMES.get(a, NO_PROCESSING))
     if algo is None:
         return {}

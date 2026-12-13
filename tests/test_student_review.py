@@ -64,9 +64,10 @@ def test_open_fills_inputs_from_draft(monkeypatch):
 
 
 def test_new_assignment_starts_empty(monkeypatch):
-    """처음 여는 과제는 판단이 비어 있고 ROI 정보가 없다."""
+    """처음 여는 과제는 판단이 비어 있고 ROI 정보가 없으며, 영상 처리 칸은 "없음"으로 보인다."""
     app = open_review(monkeypatch, lambda user, aid: opened())
     assert app.radio[0].value is None
+    assert app.selectbox[0].value is None and app.selectbox[0].placeholder == "없음"
     assert not any(c.value.startswith("ROI x") for c in app.caption)
 
 
