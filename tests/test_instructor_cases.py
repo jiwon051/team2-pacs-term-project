@@ -126,6 +126,16 @@ def test_only_pending_button(data):
     assert list(app.dataframe[0].value["케이스 ID"]) == ["CXR-031"]
 
 
+def test_show_all_button(data):
+    """정답 대기만 보는 중이면 [전체 보기]로 상태 검색을 푼다."""
+    app = open_page()
+    app.button(key="only_pending").click().run()
+    app.button(key="show_all").click().run()
+    assert app.selectbox(key="f_status").value is None
+    assert len(app.dataframe[0].value) == len(data.cases)
+    assert [b.key for b in app.button if b.key in ("only_pending", "show_all")] == ["only_pending"]
+
+
 def test_list_cases_read_once(data):
     """검색해도 목록은 실행마다 한 번만 읽는다."""
     app = open_page()
