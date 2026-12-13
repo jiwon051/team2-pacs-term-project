@@ -185,3 +185,14 @@ def test_processing_history_table(monkeypatch):
     app.run()
     assert not app.exception
     assert len(app.get("image")) == 1
+
+
+def test_reset_clears_processing(monkeypatch):
+    """[화면 초기화]를 누르면 처리를 해제하고 ROI는 그대로 둔다 (06 5.2)."""
+    app = open_report(monkeypatch, with_image(monkeypatch, processing=[CLAHE], roi=ROI, roi_source=CLAHE))
+    app.button(key="s04_CXR-007_sA_replay").click().run()
+    assert app.selectbox(key="s04_CXR-007_sA_algo").value == "clahe"
+    app.button(key="s04_viewer_reset").click().run()
+    assert not app.exception
+    assert app.selectbox(key="s04_CXR-007_sA_algo").value is None
+    assert app.session_state["s04_CXR-007_sA_roi"] == ROI

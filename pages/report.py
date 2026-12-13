@@ -207,8 +207,13 @@ def show_viewer(report: dict, image: np.ndarray) -> None:
         st.button(REPLAY, key=_key(aid, "replay"), on_click=_replay, args=(aid, attempt),
                   icon=":material/history:")
     shown = apply_processing(image, setting["algorithm"], setting["params"]) if setting else image
+
+    def on_reset() -> None:
+        """[화면 초기화]: 처리를 해제한다. ROI는 그대로 둔다 (06 5.2)."""
+        st.session_state[_key(aid, "algo")] = None
+
     render_viewer(
-        shown, "s04_viewer", case_id=case["id"], projection=case.get("view_position") or "",
+        shown, "s04_viewer", case_id=case["id"], projection=case.get("view_position") or "", on_reset=on_reset,
         process_label=PROCESSED.format(setting=setting_text(setting)) if setting else None,
         original=image if setting else None,
         answer_boxes=(report["answer"] or {}).get("boxes") or [], ai_boxes=ai_boxes(report["ai"]),
