@@ -108,6 +108,7 @@ def _load_user(uid: str, get_user: Callable[[str], Optional[dict]]) -> Optional[
 
 def login(email: str, password: str, get_user: Callable[[str], Optional[dict]]) -> dict:
     """로그인 → 토큰 검증 → users/{uid}에서 역할 확인 후 사용자 정보를 돌려준다."""
+    email = email.strip()  # 붙여 넣기·자동완성으로 붙은 앞뒤 공백 때문에 INVALID_EMAIL로 거절되지 않게. 비밀번호는 그대로
     uid = verify_token(sign_in(email, password))
     doc = _load_user(uid, get_user)
     if doc is None:
