@@ -148,10 +148,13 @@ def test_figure_zone_grid_lines_and_names():
 
 
 def test_legend_shows_only_used_overlays():
-    """범례는 그 화면에서 쓰는 표시만 적는다."""
-    assert viewer._legend(None, None, None, False) == ""
-    assert "정답" in viewer._legend([], [], None, False) and "AI" in viewer._legend([], [], None, False)
-    assert "ROI" in viewer._legend(None, None, None, True)
-    s04 = viewer._legend([], [], None, False, ["RM"], True)
+    """범례는 지금 영상에 보이는 겹침 표시만 적는다 (06 4.9)."""
+    box = {"x": 1, "y": 2, "w": 3, "h": 4}
+    assert viewer._legend(None, None, None) == ""
+    assert viewer._legend([], [], {}) == ""  # 정상 케이스(박스 없음)·ROI 안 그림
+    both = viewer._legend([box], [{**box, "conf": 0.9}], None)
+    assert "정답" in both and "AI" in both and "ROI" not in both
+    assert "ROI" in viewer._legend(None, None, box)
+    s04 = viewer._legend([], [], None, ["RM"], True)
     assert "내가 체크한 구역" in s04 and "구역 경계선" in s04
-    assert "구역" not in viewer._legend([], [], None, False)
+    assert "내가 체크한 구역" not in viewer._legend([], [], None, [], True)

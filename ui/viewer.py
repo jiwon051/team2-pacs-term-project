@@ -172,22 +172,22 @@ def build_figure(
     return fig
 
 
-def _legend(answer_boxes, ai_boxes, roi, can_draw_roi: bool, checked_zones=None, zone_grid: bool = False) -> str:
-    """영상 아래 범례 한 줄 (색과 선 모양을 함께 적는다)."""
+def _legend(answer_boxes, ai_boxes, roi, checked_zones=None, zone_grid: bool = False) -> str:
+    """영상 아래 범례 한 줄: 지금 영상에 보이는 겹침 표시만 적는다 (06 4.9, 색과 선 모양을 함께)."""
     def item(style: dict, text: str) -> str:
         """범례 한 칸을 그 표시의 색 글자로 만든다."""
         return f'<span style="color:{style["color"]}">{text}</span>'
 
     items = []
-    if checked_zones is not None:
+    if checked_zones:
         items.append(item(config.OVERLAY_CHECKED_ZONE, "▦ 내가 체크한 구역"))
     if zone_grid:
         items.append(item(config.OVERLAY_ZONE_GRID, "┈ 구역 경계선"))
-    if answer_boxes is not None:
+    if answer_boxes:
         items.append(item(config.OVERLAY_ANSWER, "━ 정답 박스"))
-    if ai_boxes is not None:
+    if ai_boxes:
         items.append(item(config.OVERLAY_AI, "┅ AI 박스(참고)"))
-    if roi is not None or can_draw_roi:
+    if roi:
         items.append(item(config.OVERLAY_ROI, "━ ROI"))
     return " · ".join(items)
 
@@ -293,7 +293,7 @@ def render_viewer(
             config={"displayModeBar": False},  # Plotly 도구 막대를 통째로 숨긴다 (귀퉁이 글자를 가리지 않게)
         )
         boxes = boxes or event["selection"]["box"]
-    legend = _legend(answer_boxes, ai_boxes, roi, draw == "ROI", checked_zones, zone_grid)
+    legend = _legend(answer_boxes, ai_boxes, roi, checked_zones, zone_grid)
     st.markdown(legend or "&nbsp;", unsafe_allow_html=True)  # 06 5.5: 범례 줄은 항상 둔다
 
     if not boxes:
