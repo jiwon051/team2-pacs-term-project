@@ -181,7 +181,7 @@ def _replay(aid: str, attempt: dict) -> None:
 
 def processing_panel(aid: str) -> dict:
     """영상처리 도구 (저장 안 함, 06 5.6). 없음·잘못된 Canny면 빈 값."""
-    algo = st.selectbox("영상 처리", (None, *ALGORITHMS), key=_key(aid, "algo"),
+    algo = st.selectbox("영상 처리", (None, *ALGORITHMS), key=_key(aid, "algo"), placeholder=NO_PROCESSING,
                         format_func=lambda a: ALGORITHM_NAMES.get(a, NO_PROCESSING))
     if algo is None:
         return {}
@@ -339,6 +339,7 @@ def main() -> None:
         return
 
     case = report["case"]
+    back_link(user["role"])
     with st.container(horizontal=True, vertical_alignment="center"):
         st.title(TITLE.format(case_id=case["id"], student=report["student_name"]))
         status = report["assignment"].get("status")
