@@ -223,8 +223,8 @@ def test_format_time_empty():
 def test_status_label_and_color():
     assert status_label(IN_REVIEW) == "판독 중"
     assert status_label(None) == ""
-    assert "blue" in status_cell_style(STATUS_NAMES[IN_REVIEW])
-    assert "violet" in status_cell_style(STATUS_NAMES[FEEDBACK_DONE])
+    assert "#60A5FA" in status_cell_style(STATUS_NAMES[IN_REVIEW])  # 밝은 파랑 (#108)
+    assert "#C084FC" in status_cell_style(STATUS_NAMES[FEEDBACK_DONE])
     assert status_cell_style("") == ""
 
 
