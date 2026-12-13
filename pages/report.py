@@ -103,7 +103,10 @@ def setting_text(setting: dict) -> str:
     """처리 설정 글자. 예: CLAHE (clip_limit 2.0, tile 8). 없으면 "원본"."""
     if not setting:
         return BASELINE
-    params = ", ".join(f"{k} {v}" for k, v in setting.get("params", {}).items())
+    values = setting.get("params", {})
+    order = list(PROCESSING_PARAMS.get(setting["algorithm"], {}))  # 05 7.2 표 순서
+    keys = sorted(values, key=lambda k: order.index(k) if k in order else len(order))
+    params = ", ".join(f"{k} {values[k]}" for k in keys)
     return f"{ALGORITHM_NAMES.get(setting['algorithm'], setting['algorithm'])} ({params})"
 
 
