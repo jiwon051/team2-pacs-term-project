@@ -49,7 +49,9 @@ def setting_text(setting: Optional[dict]) -> str:
     """처리 설정 글자 (S-04와 같은 형식). 예: CLAHE (clip_limit 2.0, tile 8). 없으면 "원본"."""
     if not setting:
         return BASELINE
-    params = ", ".join(f"{k} {v}" for k, v in setting["params"].items())
+    # 05 7.2 표 순서로 쓴다 (Firestore에서 읽은 params 는 키 이름순이라 화면마다 순서가 달라져서)
+    order = list(PROCESSING_PARAMS[setting["algorithm"]])
+    params = ", ".join(f"{k} {setting['params'][k]}" for k in sorted(setting["params"], key=order.index))
     return f"{ALGORITHM_NAMES[setting['algorithm']]} ({params})"
 
 

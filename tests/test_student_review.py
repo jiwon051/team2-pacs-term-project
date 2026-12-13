@@ -213,6 +213,17 @@ def test_history_reapply_restores_setting_and_roi(monkeypatch):
     assert app.caption[-1].value == "ROI x 1, y 2, w 3, h 4 · 평균 100.0 · 표준편차 0.0 · 기준 Median (kernel 5)"
 
 
+def test_params_text_follows_table_order(monkeypatch):
+    """Firestore가 키 이름순으로 돌려준 params 도 05 7.2 표 순서(clip_limit, tile)로 쓴다."""
+    log = {**LOG, "algorithm": "clahe", "params": {"tile": 8, "clip_limit": 2.0}}
+    app = open_review(monkeypatch, lambda user, aid: opened(), logs=[log])
+    app.session_state[f"s03_{AID}_history"] = {"selection": {"rows": [0], "columns": [], "cells": []}}
+    app.run()
+    button(app, "이 설정 다시 적용").click()
+    app.run()
+    assert app.caption[-1].value.endswith("기준 CLAHE (clip_limit 2.0, tile 8)")
+
+
 def test_toolbar_order_and_zoom_out_keeps_mode(monkeypatch):
     """도구 막대는 [확대 / 이동 / ROI 그리기] [축소] [화면 초기화] 순서이고, [축소]를 눌러도 모드는 그대로다 (06 5.2)."""
     app = open_review(monkeypatch, lambda user, aid: opened())
