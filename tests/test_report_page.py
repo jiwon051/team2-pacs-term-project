@@ -137,6 +137,14 @@ def test_viewer_overlays_answer_ai_and_zones(monkeypatch):
     assert colors.count(OVERLAY_ANSWER["color"]) == 1
     assert colors.count(OVERLAY_AI["color"]) == 1  # 확신도 0.3 박스는 그리지 않는다
     assert app.selectbox(key="s04_CXR-007_sA_algo").value is None
+    assert app.selectbox(key="s04_CXR-007_sA_algo").placeholder == "없음"
+
+
+def test_report_has_back_link(monkeypatch):
+    """리포트가 열렸을 때도 목록으로 링크가 있다."""
+    app = open_report(monkeypatch, lambda user, aid: report())
+    links = [p.proto.label for p in app.get("page_link")]
+    assert links == ["목록으로"]
 
 
 def test_replay_uses_roi_and_its_source(monkeypatch):
