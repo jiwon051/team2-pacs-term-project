@@ -82,12 +82,12 @@ def show_score(score: dict) -> None:
     ok, perfect = score["label_ok"], score["perfect"]
     with st.container(horizontal=True):
         st.metric("판단", "○" if ok else "×", "맞음" if ok else "틀림",
-                  delta_color="green" if ok else "red", delta_arrow="off", border=True)
+                  delta_color="green" if ok else "red", delta_arrow="off", border=True, height="stretch")
         for key, name, color in (("hit", "적중", "green"), ("miss", "누락", "red"), ("over", "과잉", "orange")):
             st.metric(name, len(score[key]), zone_names(score[key]) if score[key] else None,
-                      delta_color=color, delta_arrow="off", border=True)
+                      delta_color=color, delta_arrow="off", border=True, height="stretch")
         st.metric("완전 정답", "○" if perfect else "×", "판단·구역 모두 맞음" if perfect else "누락·과잉 있음",
-                  delta_color="green" if perfect else "gray", delta_arrow="off", border=True)
+                  delta_color="green" if perfect else "gray", delta_arrow="off", border=True, height="stretch")
     st.caption(f"채점 결과 · {score_text(score)}")
 
 
