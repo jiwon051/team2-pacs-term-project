@@ -27,6 +27,7 @@ LAYOUT_SIDE = "나란히"
 LAYOUT_ORIGINAL = "원본"
 LAYOUT_PROCESSED = "처리 결과"
 LAYOUTS = (LAYOUT_SIDE, LAYOUT_ORIGINAL, LAYOUT_PROCESSED)  # 06 5.2 보기 방식
+MSG_ZOOM_FIRST = "확대한 뒤에 이동·축소할 수 있습니다."  # 전체 보기일 때 도구 막대 아래 안내
 
 
 # ---------------------------------------------------------------------------
@@ -269,10 +270,14 @@ def render_viewer(
     mode = tools.segmented_control(
         "모드", modes, default=MODE_ZOOM, key=mode_key, label_visibility="collapsed"
     ) or MODE_ZOOM
-    tools.button(ZOOM_OUT, key=f"{key}_zoom_out", on_click=_zoom_out)
+    x0, x1, y0, y1 = view
+    is_full = x1 - x0 >= width - 1e-6 and y1 - y0 >= height - 1e-6  # 전체 보기: 더 넓히거나 옮길 곳이 없다 (06 5.2)
+    tools.button(ZOOM_OUT, key=f"{key}_zoom_out", on_click=_zoom_out, disabled=is_full)
     tools.button("화면 초기화", key=f"{key}_reset", on_click=_reset)
     if original is not None:  # 보기 방식은 처리를 적용했을 때만 보인다. 처음에는 한 장(처리 결과)
         tools.segmented_control("보기 방식", LAYOUTS, default=LAYOUT_PROCESSED, key=layout_key, label_visibility="collapsed")
+    if is_full:  # 고장처럼 보이지 않게 안내한다
+        viewer.caption(MSG_ZOOM_FIRST)
 
     chart_key = f"{key}_chart_{mode}_{len(panes)}_{[round(v, 1) for v in view]}_{st.session_state[draw_key]}"
     boxes = []

@@ -232,10 +232,24 @@ def test_toolbar_order_and_zoom_out_keeps_mode(monkeypatch):
     labels = [b.label for b in app.button]
     assert labels.index("축소") < labels.index("화면 초기화")
     modes.set_value("이동").run()
+    app.session_state["s03_viewer_view"] = (-0.5, 31.5, -0.5, 31.5)  # 확대한 상태 (영상 64×64)
+    app.run()
     button(app, "축소").click()
     app.run()
     assert not app.exception
     assert next(g for g in app.button_group if "이동" in g.options).value == "이동"
+
+
+def test_full_view_disables_zoom_out_and_shows_hint(monkeypatch):
+    """전체 보기에서는 [축소]가 비활성이고 안내가 보이며, 확대한 뒤에는 [축소]가 켜지고 안내가 사라진다."""
+    hint = "확대한 뒤에 이동·축소할 수 있습니다."
+    app = open_review(monkeypatch, lambda user, aid: opened())
+    assert button(app, "축소").disabled
+    assert hint in [c.value for c in app.caption]
+    app.session_state["s03_viewer_view"] = (-0.5, 31.5, -0.5, 31.5)
+    app.run()
+    assert not button(app, "축소").disabled
+    assert hint not in [c.value for c in app.caption]
 
 
 def test_processed_label_has_prefix(monkeypatch):
