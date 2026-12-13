@@ -1,6 +1,8 @@
 # 시연 데이터 준비 스크립트 테스트 (R-26, 02 데이터 명세서 11장)
 import random
+from datetime import datetime, timezone
 
+import numpy as np
 import pytest
 
 import pacs.db as db
@@ -17,6 +19,7 @@ from pacs.config import (
     SEED_STUDENTS,
     ZONES,
 )
+from pacs.grading import boxes_zones
 from pacs.status import InvalidState, PermissionDenied
 from scripts import seed_demo as sd
 from tests.test_db import FakeDB, fake_transactional
@@ -225,3 +228,131 @@ def test_plan_assignments_rotates_even_with_many_students():
     ready = [f"c{i:02d}" for i in range(26)]
     plans = sd.plan_assignments(ready, 30)
     assert len({tuple(p[FEEDBACK_DONE]) for p in plans}) > 1
+
+
+# ---------------------------------------------------------------------------
+# 2단계: 케이스·정답·배정·모의 판독 리포트·피드백 (가짜 Firestore + 실제 데이터 함수)
+# ---------------------------------------------------------------------------
+VIEW = np.full((1024, 1024), 100, dtype=np.uint8)
+SEED_STUDENT_USERS = [{"uid": f"uid_stu{c}", "role": ROLE_STUDENT, "name": f"실습생{c}"} for c in "ABC"]
+SEED_INSTRUCTOR_USER = {"uid": "uid_inst1", "role": ROLE_INSTRUCTOR, "name": "지도자1"}
+
+
+@pytest.fixture
+def seeded(fake, monkeypatch, tmp_path):
+    """케이스 등록·영상 읽기만 가짜로 바꾸고 2단계 전체를 실행한다. (가짜 DB, 케이스 표)"""
+    monkeypatch.setattr(db, "SERVER_TIME", datetime(2026, 12, 13, tzinfo=timezone.utc))  # 가짜 DB는 서버 시각을 채우지 않는다
+    for u in SEED_STUDENT_USERS:
+        db.save_user(SEED_INSTRUCTOR_USER, u["uid"], u["name"], f"{u['uid']}@test", ROLE_STUDENT)
+
+    def fake_register(user, source, *args, **kwargs):
+        """케이스 문서만 정답 대기로 만든다 (파일·AI 없음)."""
+        if any(c.get("source_path") == str(source) for c in fake.store.get(db.CASES, {}).values()):
+            raise sd.DicomValidationError("dup", code=sd.DUPLICATE_CODE)
+        case_id = f"CXR-{len(fake.store.get(db.CASES, {})) + 1:03d}"
+        fake.store.setdefault(db.CASES, {})[case_id] = {
+            "status": db.CASE_PENDING_ANSWER, "width": 1024, "height": 1024,
+            "view_path": f"views/{case_id}.png", "source_path": str(source),
+        }
+        return {"case_id": case_id, "view_path": f"views/{case_id}.png"}
+
+    monkeypatch.setattr(db, "register_case", fake_register)
+    monkeypatch.setattr(sd.storage, "load_gray_image", lambda path, base_dir=None: VIEW)
+    truth = make_truth()
+    for pid in truth:
+        (tmp_path / f"{pid}.dcm").write_bytes(b"x")
+    groups = sd.split_cases(truth)
+    cases = sd.register_cases(SEED_INSTRUCTOR_USER, tmp_path, groups, truth)
+    plans = sd.plan_assignments(groups[sd.READY], len(SEED_STUDENT_USERS))
+    rng = random.Random(0)
+    for student, plan, accuracy in zip(SEED_STUDENT_USERS, plans, (0.85, 0.70, 0.55)):
+        sd.seed_student(SEED_INSTRUCTOR_USER, student, plan, cases, rng, accuracy)
+    marked = sd.mark_all_mock(SEED_INSTRUCTOR_USER, SEED_STUDENT_USERS)
+    return {"fake": fake, "cases": cases, "groups": groups, "truth": truth, "tmp": tmp_path, "marked": marked}
+
+
+def test_register_cases_ready_with_answer_and_pending_without(seeded):
+    """접수 26은 RSNA 박스로 정답(ai_draft_used 거짓), 정답 대기 2는 정답 없음, 업로드 2는 등록 안 함."""
+    store, groups = seeded["fake"].store, seeded["groups"]
+    statuses = [c["status"] for c in store[db.CASES].values()]
+    assert statuses.count(db.CASE_READY) == 26 and statuses.count(db.CASE_PENDING_ANSWER) == 2
+    assert len(store[db.ANSWER_KEYS]) == 26
+    assert all(a["ai_draft_used"] is False for a in store[db.ANSWER_KEYS].values())
+    pending_ids = {seeded["cases"][p]["case_id"] for p in groups[sd.PENDING]}
+    assert not pending_ids & set(store[db.ANSWER_KEYS])
+    assert not set(groups[sd.UPLOAD]) & set(seeded["cases"])
+    assert [c["case_id"] for c in seeded["cases"].values()] == [f"CXR-{i:03d}" for i in range(1, 29)]  # CSV 순서
+
+
+def test_register_cases_zones_from_answer_boxes(seeded):
+    """모의 답안에 쓰는 정답 구역은 정답 문서의 구역(박스로 계산)과 같고, 정상은 빈 목록이다."""
+    cases, store = seeded["cases"], seeded["fake"].store
+    expected = boxes_zones([BOX], 1024, 1024)
+    for pid in seeded["groups"][sd.READY]:
+        case = cases[pid]
+        assert case["zones"] == store[db.ANSWER_KEYS][case["case_id"]]["zones"]
+        assert case["zones"] == (expected if case["label"] == LABEL_PNEUMONIA else [])
+
+
+def test_seed_student_status_counts(seeded):
+    """실습생마다 피드백 완료 10 · 채점 완료 10 · 배정 3 · 판독 중 1, 배정 안 함 2는 문서가 없다."""
+    assignments = seeded["fake"].store[db.ASSIGNMENTS].values()
+    for student in SEED_STUDENT_USERS:
+        mine = [a["status"] for a in assignments if a["student_uid"] == student["uid"]]
+        assert len(mine) == 24
+        assert {s: mine.count(s) for s in set(mine)} == {FEEDBACK_DONE: 10, GRADED: 10, ASSIGNED: 3, IN_REVIEW: 1}
+
+
+def test_mock_attempts_marked_and_answers_locked(seeded):
+    """모의 판독 리포트 60개가 모두 is_mock 참·attempt_no 1이고, 리포트가 있는 케이스는 정답이 잠긴다."""
+    store = seeded["fake"].store
+    attempts = list(store[db.ATTEMPTS].values())
+    assert len(attempts) == 60 and seeded["marked"] == 60
+    assert all(a["is_mock"] is True and a["attempt_no"] == 1 for a in attempts)
+    for case_id in {a["case_id"] for a in attempts}:
+        assert store[db.ANSWER_KEYS][case_id]["locked"] is True
+
+
+def test_feedback_comments_and_in_review_draft(seeded):
+    """피드백 30개는 모의 코멘트 두 문구 중 하나, 판독 중 임시 저장은 메모만 있고 판단은 비어 있다."""
+    store = seeded["fake"].store
+    assert len(store[db.FEEDBACK]) == 30
+    assert {f["comment"] for f in store[db.FEEDBACK].values()} <= {sd.FEEDBACK_CORRECT, sd.FEEDBACK_WRONG}
+    drafts = [a["draft"] for a in store[db.ASSIGNMENTS].values() if a["status"] == IN_REVIEW]
+    assert len(drafts) == 3
+    assert all(d["memo"] == sd.IN_REVIEW_MEMO and d["label"] is None for d in drafts)
+
+
+def test_mark_all_mock_marks_only_missing(seeded):
+    """is_mock 이 빠진 리포트만 다시 표시하고 개수를 돌려준다."""
+    store = seeded["fake"].store
+    some = list(store[db.ATTEMPTS])[:2]
+    for attempt_id in some:
+        store[db.ATTEMPTS][attempt_id]["is_mock"] = False
+    assert sd.mark_all_mock(SEED_INSTRUCTOR_USER, SEED_STUDENT_USERS) == 2
+    assert all(a["is_mock"] is True for a in store[db.ATTEMPTS].values())
+
+
+def test_register_cases_again_stops_with_notice(seeded):
+    """초기화 없이 다시 등록하면 AlreadySeeded(안내 문구)로 멈추고 케이스가 늘지 않는다."""
+    store = seeded["fake"].store
+    with pytest.raises(sd.AlreadySeeded, match="이미 시드한 데이터가 있습니다"):
+        sd.register_cases(SEED_INSTRUCTOR_USER, seeded["tmp"], seeded["groups"], seeded["truth"])
+    assert len(store[db.CASES]) == 28
+
+
+def test_main_prints_notice_when_already_seeded(monkeypatch, tmp_path, capsys):
+    """main 은 이미 시드한 데이터가 있으면 안내 한 줄을 출력하고 1을 돌려준다."""
+    monkeypatch.setattr(sd, "TEST_PASSWORD", "pw1234")
+    truth = make_truth()
+    monkeypatch.setattr(sd, "load_truth", lambda path: truth)
+    monkeypatch.setattr(sd, "find_dicom", lambda demo_dir, pid: tmp_path / f"{pid}.dcm")
+    monkeypatch.setattr(sd, "create_accounts", lambda pw: (SEED_INSTRUCTOR_USER, SEED_STUDENT_USERS))
+
+    def already(*args):
+        """초기화하지 않은 상태처럼 멈춘다."""
+        raise sd.AlreadySeeded(sd.MSG_ALREADY_SEEDED)
+
+    monkeypatch.setattr(sd, "register_cases", already)
+    assert sd.main([str(tmp_path)]) == 1
+    assert capsys.readouterr().out.strip().endswith(sd.MSG_ALREADY_SEEDED)
