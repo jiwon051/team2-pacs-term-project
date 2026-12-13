@@ -288,7 +288,8 @@ def seed_people(fake):
 
 def seed_case(fake, case_id, status=CASE_READY, registered_at=None, label=None):
     """케이스를 넣는다. label을 주면 정답도 넣는다."""
-    put(fake, db.CASES, case_id, {"status": status, "registered_at": registered_at or at(1), "view_position": "PA"})
+    put(fake, db.CASES, case_id, {"status": status, "registered_at": registered_at or at(1), "view_position": "PA",
+                                  "view_path": f"views/{case_id}.png"})
     if label:
         put(fake, db.ANSWER_KEYS, case_id, {"label": label, "zones": ["RM"] if label == "pneumonia" else []})
 
@@ -425,6 +426,7 @@ def test_list_cases_rows_and_order(fake):
     assert result["pending_count"] == 1
     r1 = rows[2]
     assert (r1["label"], r1["zones"], r1["assigned_count"], r1["student_uids"]) == ("pneumonia", ["RM"], 1, ["sA"])
+    assert r1["view_path"] == "views/CXR-001.png"  # S-06 미리보기용
     assert rows[1]["label"] is None
 
 

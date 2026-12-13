@@ -469,6 +469,7 @@ def _case_row(case: dict, answer: Optional[dict], assignments: list[dict]) -> di
         "id": case["id"],
         "registered_at": case.get("registered_at"),
         "view_position": case.get("view_position"),
+        "view_path": case.get("view_path"),
         "status": case.get("status"),
         "label": answer.get("label") if answer else None,
         "zones": answer.get("zones", []) if answer else [],

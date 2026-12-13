@@ -3,11 +3,13 @@
 from datetime import datetime, timezone
 from pathlib import Path
 
+import cv2
+import numpy as np
 import pandas as pd
 import pytest
 from streamlit.testing.v1 import AppTest
 
-from pacs import auth, db
+from pacs import auth, db, storage
 from pacs.config import (
     ANSWER_FILTER_NONE,
     ASSIGNED,
@@ -257,3 +259,28 @@ def test_assign_job_dropped_when_list_fails(data, monkeypatch):
     app.multiselect(key="assign_students").select("sB").run()
     assert data.assign_calls == []
     assert not app.button(key="assign").disabled
+
+
+def test_detail_shows_preview(data, monkeypatch):
+    """케이스 상세에 보기용 영상을 작게 미리 보여 준다 (06 7.6)."""
+    png = cv2.imencode(".png", np.zeros((8, 8), np.uint8))[1].tobytes()
+    read = []
+    monkeypatch.setattr(storage, "read_file_bytes", lambda path, base_dir=None: read.append(path) or png)
+    data.cases = [CASES[0], {**CASES[1], "view_path": "views/CXR-007.png"}]
+    app = select_cases(open_page(), 1)
+    assert not app.exception
+    assert read == ["views/CXR-007.png"]
+    assert len(app.get("image")) == 1
+
+
+def test_preview_failure_keeps_detail(data, monkeypatch):
+    """영상을 못 읽어도 케이스 정보와 버튼은 그대로 보인다."""
+    def broken(path, base_dir=None):
+        raise FileNotFoundError(path)
+
+    monkeypatch.setattr(storage, "read_file_bytes", broken)
+    data.cases = [CASES[0], {**CASES[1], "view_path": "views/CXR-007.png"}]
+    app = select_cases(open_page(), 1)
+    assert not app.exception
+    assert [s.value for s in app.subheader] == ["CXR-007"]
+    assert not app.get("image")
