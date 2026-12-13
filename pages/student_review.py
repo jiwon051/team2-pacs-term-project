@@ -59,9 +59,10 @@ def _key(aid: str, name: str) -> str:
 
 
 def _open(user: dict, aid: str) -> dict:
-    """과제를 한 번만 열고(배정 -> 판독 중) 임시 저장 내용으로 입력칸을 채운다."""
+    """과제를 열고(배정 -> 판독 중) 임시 저장 내용으로 입력칸을 채운다. 다른 화면에 갔다 오면 다시 읽는다."""
     opened_key = _key(aid, "opened")
-    if opened_key not in st.session_state:
+    # 다른 페이지로 나가면 Streamlit이 입력칸 키만 지우므로, 그때도 저장된 최신 draft 를 다시 읽는다 (R-19)
+    if opened_key not in st.session_state or _key(aid, "memo") not in st.session_state:
         opened = db.open_assignment(user, aid)
         draft = opened["draft"]
         st.session_state[_key(aid, "label")] = draft.get("label")
