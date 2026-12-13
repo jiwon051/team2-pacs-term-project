@@ -107,6 +107,24 @@ def test_save_draft_sends_inputs(monkeypatch):
     assert app.success[0].value == "임시 저장했습니다."
 
 
+def test_reopen_after_leaving_loads_saved_draft(monkeypatch):
+    """임시 저장 뒤 다른 화면에 갔다가 다시 열면 저장한 판단·구역·메모가 다시 채워진다 (R-19)."""
+    calls = []
+    app = open_review(monkeypatch, lambda user, aid: opened(draft=calls[-1][2] if calls else None), calls)
+    app.radio[0].set_value("pneumonia")
+    next(c for c in app.checkbox if c.label.endswith("RM")).check()
+    app.text_area[0].input("저장한 메모")
+    button(app, "임시 저장").click()
+    app.run()
+    app.switch_page("pages/student_worklist.py")
+    app.run()
+    app.switch_page("pages/student_review.py")
+    app.run()
+    assert app.radio[0].value == "pneumonia"
+    assert next(c for c in app.checkbox if c.label.endswith("RM")).value is True
+    assert app.text_area[0].value == "저장한 메모"
+
+
 def test_submit_without_label_is_rejected(monkeypatch):
     """판단 없이 [제출]하면 문구만 보이고 확인 창·제출이 없다."""
     calls = []
