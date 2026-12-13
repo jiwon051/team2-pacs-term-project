@@ -72,6 +72,16 @@ STATUS_COLORS = {
     FEEDBACK_DONE: "violet",
     CANCELLED: "red",
 }
+# 표의 상태 칸 글자 색 (CSS). 배지용 색 이름(STATUS_COLORS)은 CSS에서 짙게 나와 어두운 테마에서 안 보여 밝은 색을 따로 둔다
+STATUS_TEXT_COLORS = {
+    CASE_PENDING_ANSWER: "#FACC15",
+    CASE_READY: "#9CA3AF",
+    ASSIGNED: "#9CA3AF",
+    IN_REVIEW: "#60A5FA",
+    GRADED: "#4ADE80",
+    FEEDBACK_DONE: "#C084FC",
+    CANCELLED: "#F87171",
+}
 
 # 실습생 내 과제(S-02) 탭 이름 (화면 명세서 4.3)
 TAB_UNREAD = "미판독"

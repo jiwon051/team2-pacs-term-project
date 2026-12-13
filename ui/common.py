@@ -8,7 +8,7 @@ from typing import Optional
 import streamlit as st
 
 from pacs import auth
-from pacs.config import KST, STATUS_COLORS, STATUS_NAMES, TIME_FORMAT
+from pacs.config import KST, STATUS_NAMES, STATUS_TEXT_COLORS, TIME_FORMAT
 from pacs.status import MSG_NOT_LOGGED_IN, MSG_PERMISSION
 
 # 로그인 화면에 "로그인이 필요합니다."를 띄우라는 표시 (세션 키)
@@ -54,8 +54,8 @@ def status_label(status: Optional[str]) -> str:
 
 
 def status_cell_style(label: str) -> str:
-    """표의 상태 칸 글자를 상태 배지 색으로 칠하는 CSS를 돌려준다 (화면 명세서 4.3)."""
+    """표의 상태 칸 글자를 상태 색(어두운 바탕에서 보이는 밝은 색)으로 칠하는 CSS를 돌려준다 (화면 명세서 4.3)."""
     for code, name in STATUS_NAMES.items():
         if name == label:
-            return f"color: {STATUS_COLORS[code]}; font-weight: 600"
+            return f"color: {STATUS_TEXT_COLORS[code]}; font-weight: 600"
     return ""

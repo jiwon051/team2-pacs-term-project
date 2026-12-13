@@ -49,6 +49,22 @@ def test_status_names_cover_all_codes():
     }
     assert set(config.STATUS_NAMES) == codes
     assert set(config.STATUS_COLORS) == codes
+    assert set(config.STATUS_TEXT_COLORS) == codes
+
+
+def test_status_text_colors_readable_on_dark_theme():
+    """표 상태 글자 색이 어두운 테마 바탕(#0E1117)과 대비 4.5 이상이다 (#108)."""
+
+    def luminance(hex_color: str) -> float:
+        """sRGB 색의 상대 휘도 (WCAG)."""
+        rgb = [int(hex_color[i:i + 2], 16) / 255 for i in (1, 3, 5)]
+        r, g, b = [c / 12.92 if c <= 0.03928 else ((c + 0.055) / 1.055) ** 2.4 for c in rgb]
+        return 0.2126 * r + 0.7152 * g + 0.0722 * b
+
+    bg = luminance("#0E1117")
+    for code, color in config.STATUS_TEXT_COLORS.items():
+        ratio = (luminance(color) + 0.05) / (bg + 0.05)
+        assert ratio >= 4.5, (code, color, round(ratio, 1))
 
 
 def test_processing_defaults_are_allowed_values():
