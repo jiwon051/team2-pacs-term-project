@@ -10,10 +10,10 @@
 
 | 이름 | GitHub | 담당 |
 |---|---|---|
-| 한지원 | jiwon051 | 저장소 기본 설정·JCloud 배포·로그인 화면·실습생 목록 화면·결과 표·시연 데이터·AI 추론·임계값 실험, Median |
-| 강민아 | 202311397 | Firebase 설정·DB 공통 모듈·권한·상태 전이·채점·판독 리포트·케이스 목록·배정, Otsu |
-| 김려원 | ryeowon0724 | DICOM 검사·변환·파일 저장·케이스 등록·정답 입력·피드백 대기·피드백 코멘트·완료 업무, Canny |
-| 김수아 | snsbsjs | 뷰어·영상처리·ROI·판독 화면·알고리즘 비교 실험, CLAHE |
+| 한지원 | github.com/jiwon051 | 저장소 기본 설정·JCloud 배포·로그인 화면·실습생 목록 화면·결과 표·시연 데이터·AI 추론·임계값 실험, Median |
+| 강민아 | github.com/202311397 | Firebase 설정·DB 공통 모듈·권한·상태 전이·채점·판독 리포트·케이스 목록·배정, Otsu |
+| 김려원 | github.com/ryeowon0724 | DICOM 검사·변환·파일 저장·케이스 등록·정답 입력·피드백 대기·피드백 코멘트·완료 업무, Canny |
+| 김수아 | github.com/snsbsjs | 뷰어·영상처리·ROI·판독 화면·알고리즘 비교 실험, CLAHE |
 
 협업 규칙(브랜치·커밋·PR·리뷰)은 [CONTRIBUTING.md](CONTRIBUTING.md)를 따른다.
 
