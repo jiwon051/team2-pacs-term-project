@@ -328,3 +328,16 @@ def test_get_case_done_detail_returns_reports_and_logs(fake_db, instructor, stud
     with pytest.raises(PermissionDenied):
         db.get_case_done_detail(student_a, "CXR-010")
         
+def test_instructor_done_format_params_order(monkeypatch):
+    """Firestore 키 이름순으로 들어온 파라미터가 PROCESSING_PARAMS 표 순서로 정렬된다."""
+    import ui.common
+    from pacs import db
+
+    monkeypatch.setattr(ui.common, "require_login", lambda *a, **kw: {"uid": "u1", "role": "instructor"})
+    monkeypatch.setattr(db, "list_feedback_done", lambda *a, **kw: [])
+    monkeypatch.setattr(db, "list_cases", lambda *a, **kw: {"rows": [], "pending_count": 0})
+
+    from pages.instructor_done import _format_params
+
+    assert _format_params({"tile": 8, "clip_limit": 2.0}, "clahe") == "clip_limit=2.0, tile=8"
+    assert _format_params({"high": 150, "low": 50, "sigma": 1.0}, "canny") == "low=50, high=150, sigma=1.0"

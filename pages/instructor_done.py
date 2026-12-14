@@ -12,6 +12,7 @@ from pacs import config, db, storage
 from pacs.config import (
     ALGORITHM_NAMES,
     LABEL_NAMES,
+    PROCESSING_PARAMS,
     ROLE_INSTRUCTOR,
     STATUS_NAMES,
 )
@@ -29,11 +30,13 @@ REPORT_PAGE = config.REPORT_PAGE
 logger = logging.getLogger(__name__)
 
 
-def _format_params(params: Optional[dict]) -> str:
-    """영상처리 파라미터 딕셔너리를 읽기 쉬운 문자열로 바꾼다."""
+def _format_params(params: Optional[dict], algorithm: str = "") -> str:
+    """영상처리 파라미터 딕셔너리를 05 7.2 표 순서대로 읽기 쉬운 문자열로 바꾼다."""
     if not params:
         return NO_VALUE
-    return ", ".join(f"{k}={v}" for k, v in params.items())
+    order = list(PROCESSING_PARAMS.get(algorithm, {}))
+    keys = sorted(params, key=lambda k: order.index(k) if k in order else len(order))
+    return ", ".join(f"{k}={params[k]}" for k in keys)
 
 
 def _format_roi(roi: Optional[dict], roi_stats: Optional[dict]) -> str:
@@ -82,7 +85,7 @@ def _render_done_list(done_rows: list[dict]) -> None:
 def _render_log_preview(log: dict) -> None:
     """선택한 처리 이력의 설정 요약과 처리 결과 PNG 영상을 표시한다."""
     algo_name = ALGORITHM_NAMES.get(log.get("algorithm"), log.get("algorithm") or NO_VALUE)
-    params_text = _format_params(log.get("params"))
+    params_text = _format_params(log.get("params"), log.get("algorithm") or "")
     roi_text = _format_roi(log.get("roi"), log.get("roi_stats"))
     saved_text = format_time(log.get("created_at"))
     student_name = log.get("student_name") or NO_VALUE
@@ -222,7 +225,7 @@ def _render_case_section(user: dict, done_rows: list[dict]) -> None:
         {
             "실습생": log.get("student_name") or NO_VALUE,
             "알고리즘": ALGORITHM_NAMES.get(log.get("algorithm"), log.get("algorithm") or NO_VALUE),
-            "파라미터": _format_params(log.get("params")),
+            "파라미터": _format_params(log.get("params"), log.get("algorithm") or ""),
             "ROI": _format_roi(log.get("roi"), log.get("roi_stats")),
             "저장 시각": format_time(log.get("created_at")),
         }
