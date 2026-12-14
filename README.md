@@ -10,10 +10,10 @@
 
 | 이름 | GitHub | 담당 |
 |---|---|---|
-| 한지원 | github.com/jiwon051 | 저장소 기본 설정·JCloud 배포·로그인 화면·실습생 목록 화면·결과 표·시연 데이터·AI 추론·임계값 실험, Median |
-| 강민아 | github.com/202311397 | Firebase 설정·DB 공통 모듈·권한·상태 전이·채점·판독 리포트·케이스 목록·배정, Otsu |
-| 김려원 | github.com/ryeowon0724 | DICOM 검사·변환·파일 저장·케이스 등록·정답 입력·피드백 대기·피드백 코멘트·완료 업무, Canny |
-| 김수아 | github.com/snsbsjs | 뷰어·영상처리·ROI·판독 화면·알고리즘 비교 실험, CLAHE |
+| 한지원 | https://github.com/jiwon051 | 저장소 기본 설정·JCloud 배포·로그인 화면·실습생 목록 화면·결과 표·시연 데이터·AI 추론·임계값 실험, Median |
+| 강민아 | https://github.com/202311397 | Firebase 설정·DB 공통 모듈·권한·상태 전이·채점·판독 리포트·케이스 목록·배정, Otsu |
+| 김려원 | https://github.com/ryeowon0724 | DICOM 검사·변환·파일 저장·케이스 등록·정답 입력·피드백 대기·피드백 코멘트·완료 업무, Canny |
+| 김수아 | https://github.com/snsbsjs | 뷰어·영상처리·ROI·판독 화면·알고리즘 비교 실험, CLAHE |
 
 협업 규칙(브랜치·커밋·PR·리뷰)은 [CONTRIBUTING.md](CONTRIBUTING.md)를 따른다.
 
@@ -84,6 +84,13 @@ python --version   # Python 3.12.x 인지 확인
 
 `.env.example`을 복사해 `.env`를 만들고 값을 채운다. `.env`는 저장소에 올리지 않는다.
 
+| 변수 | 내용 | 예 |
+|---|---|---|
+| `PACS_DATA_DIR` | 영상 데이터 폴더 (저장소 밖). 아래에 `originals/`·`views/`·`results/`·`models/` 가 생긴다 | `C:\pacs_data`, 서버 `/home/ubuntu/pacs_data` |
+| `FIREBASE_CREDENTIALS` | Firebase 서비스 계정 키 파일 경로 (저장소 밖, 4장 5번) | `C:\pacs_secret\키파일.json` |
+| `FIREBASE_WEB_API_KEY` | Firebase 웹 API 키. 로그인 요청에 쓴다 (4장 6번) | — |
+| `TEST_PASSWORD` | 테스트 계정(지도자 1 · 실습생 3) 공통 비밀번호. 시드 스크립트가 계정을 만들 때 쓴다. 값은 LMS 제출란에만 적는다 | — |
+
 ## 4. Firebase 설정
 
 1. [Firebase 콘솔](https://console.firebase.google.com)에서 프로젝트를 만든다.
@@ -141,9 +148,19 @@ pytest
 | 원본 30케이스 (`cases30.csv` + `.dcm` 30개) | 팀 비공개 드라이브 `team2-pacs-data` | 각자 `C:\pacs_demo\` (서버는 `/home/ubuntu/pacs_demo`) |
 | 시드 뒤 영상 폴더 (`originals/`, `views/` zip) | 같은 드라이브 | 각자 `.env` 의 `PACS_DATA_DIR` 에 푼다 |
 
-시드 실행 (JCloud 서버에서만, 저장소 폴더에서)
+시드 실행 (JCloud 서버에서만, 저장소 폴더에서 가상환경을 켜고 `.env` 를 채운 뒤)
 
-1. 다시 시드할 때는 먼저 초기화한다: Firestore에서 `users` 를 뺀 모든 컬렉션과 서버 `PACS_DATA_DIR` 의 `originals/`·`views/`·`results/` 를 비운다. 초기화하지 않고 실행하면 "이미 시드한 데이터가 있습니다. 02 11장대로 초기화한 뒤 다시 실행하세요." 를 출력하고 멈춘다.
+0. 원본 30케이스를 서버로 복사한다 (PC에서 실행).
+   ```bash
+   scp -P 10206 -r C:\pacs_demo ubuntu@s.jedutools.io:/home/ubuntu/
+   ```
+   서버에서 `source .venv/bin/activate` 로 가상환경을 켠다.
+1. 다시 시드할 때는 먼저 초기화한다: Firestore에서 `users` 를 뺀 모든 컬렉션과 서버 `PACS_DATA_DIR` 의 `originals/`·`views/`·`results/` 를 비운다. 초기화하지 않고 실행하면 "이미 시드한 데이터가 있습니다. 02 11장대로 초기화한 뒤 다시 실행하세요." 를 출력하고 멈춘다 (02 11장 = 이 1번).
+   - Firestore: Firebase 콘솔 → Firestore Database → 데이터에서 `users` 를 뺀 컬렉션(`cases`, `answer_keys`, `ai_results`, `assignments`, `attempts`, `feedback`, `processing_logs`, `status_history`, `meta`)마다 컬렉션 삭제
+   - 서버 폴더:
+     ```bash
+     rm -rf /home/ubuntu/pacs_data/originals/* /home/ubuntu/pacs_data/views/* /home/ubuntu/pacs_data/results/*
+     ```
 2. 시드를 실행한다. 계정은 같은 이메일이 있으면 새로 만들지 않는다.
    ```bash
    python scripts/seed_demo.py /home/ubuntu/pacs_demo
@@ -160,7 +177,12 @@ pytest
 
 1. JCloud 콘솔의 인스턴스 세부 정보 → 접속 주소에서 내부 포트 8080 의 공인 포트를 확인한다 (이 인스턴스: `s.jedutools.io:50206`). 서비스는 8080 으로 실행된다.
 2. 인스턴스에 접속해 저장소를 내려받고 2장 순서대로 가상환경과 라이브러리를 설치한다.
-3. `.env` 를 만든다. `PACS_DATA_DIR=/home/ubuntu/pacs_data` 로 둔다.
+   ```bash
+   ssh -p 10206 ubuntu@s.jedutools.io
+   git clone https://github.com/jiwon051/team2-pacs-term-project.git
+   cd team2-pacs-term-project
+   ```
+3. `.env` 를 만든다 (3장). `PACS_DATA_DIR=/home/ubuntu/pacs_data` 로 두고, Firebase 키 파일은 `scp` 로 저장소 밖(예: `/home/ubuntu/`)에 올려 그 경로를 `FIREBASE_CREDENTIALS` 에 적는다.
 4. 스왑(4GiB)과 서비스를 등록한다.
    ```bash
    bash scripts/deploy/install_service.sh
@@ -210,5 +232,6 @@ bash scripts/deploy/update.sh
 | 자료 | 출처 | 비고 |
 |---|---|---|
 | AI 검출 모델 | Hugging Face `jayanthapoojary1989/rsna-pneumonia-yolov8s` (`pytorch_yolov8_model.pt`, 커밋 `caf04c982fb24a988122f444c46a2960934b65b7`) | 공개 사전학습 모델을 그대로 사용. 라이선스 미표시, 교육용으로만 사용 |
+| AI 코딩 도구 | Claude Code (Anthropic) | 코드·문서 작성 보조. 결과는 팀원이 검토·수정하고 pytest·화면으로 확인 |
 
 (그 밖의 외부 자료는 사용할 때 이 표에 추가)
