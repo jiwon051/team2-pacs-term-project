@@ -231,15 +231,49 @@ def test_history_reapply_restores_setting_and_roi(monkeypatch):
     assert app.caption[-1].value == "ROI x 1, y 2, w 3, h 4 · 평균 100.0 · 표준편차 0.0 · 기준 Median (kernel 5)"
 
 
-def test_zoom_out_in_mode_group_returns_to_previous_mode(monkeypatch):
-    """모드 묶음의 [축소]는 한 번 넓히는 동작이라 누른 뒤 선택이 바로 전 모드로 돌아간다 (06 5.2)."""
+def test_params_text_follows_table_order(monkeypatch):
+    """Firestore가 키 이름순으로 돌려준 params 도 05 7.2 표 순서(clip_limit, tile)로 쓴다."""
+    log = {**LOG, "algorithm": "clahe", "params": {"tile": 8, "clip_limit": 2.0}}
+    app = open_review(monkeypatch, lambda user, aid: opened(), logs=[log])
+    app.session_state[f"s03_{AID}_history"] = {"selection": {"rows": [0], "columns": [], "cells": []}}
+    app.run()
+    button(app, "이 설정 다시 적용").click()
+    app.run()
+    assert app.caption[-1].value.endswith("기준 CLAHE (clip_limit 2.0, tile 8)")
+
+
+def test_toolbar_order_and_zoom_out_keeps_mode(monkeypatch):
+    """도구 막대는 [확대 / 이동 / ROI 그리기] [축소] [화면 초기화] 순서이고, [축소]를 눌러도 모드는 그대로다 (06 5.2)."""
     app = open_review(monkeypatch, lambda user, aid: opened())
-    modes = next(g for g in app.button_group if "축소" in g.options)
-    assert list(modes.options) == ["확대", "축소", "이동", "ROI 그리기"]
+    modes = next(g for g in app.button_group if "이동" in g.options)
+    assert list(modes.options) == ["확대", "이동", "ROI 그리기"]
+    labels = [b.label for b in app.button]
+    assert labels.index("축소") < labels.index("화면 초기화")
     modes.set_value("이동").run()
-    next(g for g in app.button_group if "축소" in g.options).set_value("축소").run()
+    app.session_state["s03_viewer_view"] = (-0.5, 31.5, -0.5, 31.5)  # 확대한 상태 (영상 64×64)
+    app.run()
+    button(app, "축소").click()
+    app.run()
     assert not app.exception
-    assert next(g for g in app.button_group if "축소" in g.options).value == "이동"
+    assert next(g for g in app.button_group if "이동" in g.options).value == "이동"
+
+
+def test_list_link_above_title(monkeypatch):
+    """판독 화면 제목 위에 S-04처럼 "목록으로" 링크가 있다."""
+    app = open_review(monkeypatch, lambda user, aid: opened())
+    assert [p.proto.label for p in app.get("page_link")] == ["목록으로"]
+
+
+def test_full_view_disables_zoom_out_and_shows_hint(monkeypatch):
+    """전체 보기에서는 [축소]가 비활성이고 안내가 보이며, 확대한 뒤에는 [축소]가 켜지고 안내가 사라진다."""
+    hint = "확대한 뒤에 이동·축소할 수 있습니다."
+    app = open_review(monkeypatch, lambda user, aid: opened())
+    assert button(app, "축소").disabled
+    assert hint in [c.value for c in app.caption]
+    app.session_state["s03_viewer_view"] = (-0.5, 31.5, -0.5, 31.5)
+    app.run()
+    assert not button(app, "축소").disabled
+    assert hint not in [c.value for c in app.caption]
 
 
 def test_processed_label_has_prefix(monkeypatch):

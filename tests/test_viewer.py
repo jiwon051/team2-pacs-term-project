@@ -94,12 +94,12 @@ def test_figure_axes_follow_view_with_y_reversed():
 def test_figure_corner_texts():
     """귀퉁이 정보: 케이스·방향, 크기·처리 상태, R, 교육용."""
     texts = [a.text for a in _fig(process_label="처리됨: CLAHE clip=2.0").layout.annotations]
-    assert texts == ["CXR-007 / PA", "1024 × 1024 / 처리됨: CLAHE clip=2.0", "R", "교육용"]
+    assert texts == ["CXR-007 / PA", "1024 × 1024<br>처리됨: CLAHE clip=2.0", "R", "교육용"]
 
 
 def test_figure_corner_says_original_without_processing():
     """처리가 없으면 오른쪽 위에 '원본'이 나온다."""
-    assert _fig().layout.annotations[1].text == "1024 × 1024 / 원본"
+    assert _fig().layout.annotations[1].text == "1024 × 1024<br>원본"
 
 
 def test_figure_without_overlays_has_no_shapes():
@@ -141,15 +141,20 @@ def test_figure_zone_grid_lines_and_names():
     assert (h1.y0, h2.y0) == (1024 / 3 - 0.5, 2048 / 3 - 0.5)
     assert (h1.x0, h1.x1) == (-0.5, 1023.5)
     assert (v.line.color, v.line.width, v.line.dash) == ("#9CA3AF", 1, "dot")
-    names = [a.text for a in fig.layout.annotations]
+    names = {a.text: a for a in fig.layout.annotations}
     assert all(code in names for code in config.ZONES)
+    ru = names["RU"]  # 칸 왼쪽 아래에 써서 왼쪽 위 귀퉁이 정보와 겹치지 않는다
+    assert (ru.x, ru.y, ru.yanchor) == (-0.5, 1024 / 3 - 0.5, "bottom")
 
 
 def test_legend_shows_only_used_overlays():
-    """범례는 그 화면에서 쓰는 표시만 적는다."""
-    assert viewer._legend(None, None, None, False) == ""
-    assert "정답" in viewer._legend([], [], None, False) and "AI" in viewer._legend([], [], None, False)
-    assert "ROI" in viewer._legend(None, None, None, True)
-    s04 = viewer._legend([], [], None, False, ["RM"], True)
+    """범례는 지금 영상에 보이는 겹침 표시만 적는다 (06 4.9)."""
+    box = {"x": 1, "y": 2, "w": 3, "h": 4}
+    assert viewer._legend(None, None, None) == ""
+    assert viewer._legend([], [], {}) == ""  # 정상 케이스(박스 없음)·ROI 안 그림
+    both = viewer._legend([box], [{**box, "conf": 0.9}], None)
+    assert "정답" in both and "AI" in both and "ROI" not in both
+    assert "ROI" in viewer._legend(None, None, box)
+    s04 = viewer._legend([], [], None, ["RM"], True)
     assert "내가 체크한 구역" in s04 and "구역 경계선" in s04
-    assert "구역" not in viewer._legend([], [], None, False)
+    assert "내가 체크한 구역" not in viewer._legend([], [], None, [], True)

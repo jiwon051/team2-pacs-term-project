@@ -22,11 +22,12 @@ View = tuple[float, float, float, float]  # (x0, x1, y0, y1), x0 < x1, y0 < y1
 
 MODE_ZOOM = "확대"
 MODE_PAN = "이동"
-ZOOM_OUT = "축소"  # 모드가 아니라 누르면 한 번 넓히고 바로 전 모드로 돌아가는 동작
+ZOOM_OUT = "축소"  # 모드가 아니라 누를 때마다 한 번 넓히는 버튼 (06 5.2)
 LAYOUT_SIDE = "나란히"
 LAYOUT_ORIGINAL = "원본"
 LAYOUT_PROCESSED = "처리 결과"
 LAYOUTS = (LAYOUT_SIDE, LAYOUT_ORIGINAL, LAYOUT_PROCESSED)  # 06 5.2 보기 방식
+MSG_ZOOM_FIRST = "확대한 뒤에 이동·축소할 수 있습니다."  # 전체 보기일 때 도구 막대 아래 안내
 
 
 # ---------------------------------------------------------------------------
@@ -112,9 +113,9 @@ def _add_zones(fig: go.Figure, width: int, height: int, checked_zones: Sequence[
     fig.add_shape(type="line", x0=mx, x1=mx, y0=-0.5, y1=height - 0.5, line=line)
     for y in (cells["RM"][2], cells["RL"][2]):  # y = H ÷ 3, 2 × H ÷ 3
         fig.add_shape(type="line", x0=-0.5, x1=width - 0.5, y0=y, y1=y, line=line)
-    for code, (x0, _, y0, _) in cells.items():
+    for code, (x0, _, _, y1) in cells.items():  # 칸 왼쪽 아래: 왼쪽 위 귀퉁이 정보와 겹치지 않게 (06 5.4)
         fig.add_annotation(
-            x=x0, y=y0, text=code, showarrow=False, xanchor="left", yanchor="top",
+            x=x0, y=y1, text=code, showarrow=False, xanchor="left", yanchor="bottom",
             font={"color": line["color"], "size": config.VIEWER_CORNER_FONT_SIZE},
         )
 
@@ -164,28 +165,29 @@ def build_figure(
     if roi is not None:
         _add_box(fig, roi, config.OVERLAY_ROI)
     _corner(fig, f"{case_id} / {projection}", 0.01, 0.99, "left", "top")
-    _corner(fig, f"{width} × {height} / {process_label or '원본'}", 0.99, 0.99, "right", "top")
+    # 크기와 처리 상태를 두 줄로: 나란히 보기처럼 칸이 좁아도 왼쪽 위 글자와 겹치지 않게 (06 5.4)
+    _corner(fig, f"{width} × {height}<br>{process_label or '원본'}", 0.99, 0.99, "right", "top")
     _corner(fig, "R", 0.01, 0.5, "left", "middle")
     _corner(fig, "교육용", 0.99, 0.01, "right", "bottom")
     return fig
 
 
-def _legend(answer_boxes, ai_boxes, roi, can_draw_roi: bool, checked_zones=None, zone_grid: bool = False) -> str:
-    """영상 아래 범례 한 줄 (색과 선 모양을 함께 적는다)."""
+def _legend(answer_boxes, ai_boxes, roi, checked_zones=None, zone_grid: bool = False) -> str:
+    """영상 아래 범례 한 줄: 지금 영상에 보이는 겹침 표시만 적는다 (06 4.9, 색과 선 모양을 함께)."""
     def item(style: dict, text: str) -> str:
         """범례 한 칸을 그 표시의 색 글자로 만든다."""
         return f'<span style="color:{style["color"]}">{text}</span>'
 
     items = []
-    if checked_zones is not None:
+    if checked_zones:
         items.append(item(config.OVERLAY_CHECKED_ZONE, "▦ 내가 체크한 구역"))
     if zone_grid:
         items.append(item(config.OVERLAY_ZONE_GRID, "┈ 구역 경계선"))
-    if answer_boxes is not None:
+    if answer_boxes:
         items.append(item(config.OVERLAY_ANSWER, "━ 정답 박스"))
-    if ai_boxes is not None:
+    if ai_boxes:
         items.append(item(config.OVERLAY_AI, "┅ AI 박스(참고)"))
-    if roi is not None or can_draw_roi:
+    if roi:
         items.append(item(config.OVERLAY_ROI, "━ ROI"))
     return " · ".join(items)
 
@@ -242,17 +244,12 @@ def render_viewer(
             on_reset()
 
     draw_mode = f"{draw} 그리기" if draw else None
-    modes = [MODE_ZOOM, ZOOM_OUT, MODE_PAN] + ([draw_mode] if draw_mode else [])
-    mode_key, last_key = f"{key}_mode", f"{key}_last_mode"
+    modes = [MODE_ZOOM, MODE_PAN] + ([draw_mode] if draw_mode else [])  # 06 5.2: [확대 / 이동 / ROI 그리기]
+    mode_key = f"{key}_mode"
 
-    def _mode_changed() -> None:
-        """[축소]를 누르면 보이는 범위를 넓히고 선택을 바로 전 모드로 되돌린다. 선택을 풀면 확대로 본다."""
-        chosen = st.session_state[mode_key]
-        if chosen == ZOOM_OUT:
-            _set_view(zoom_out(st.session_state[view_key], width, height))
-            st.session_state[mode_key] = st.session_state.get(last_key, MODE_ZOOM)
-        else:
-            st.session_state[last_key] = chosen or MODE_ZOOM
+    def _zoom_out() -> None:
+        """[축소]: 지금 보이는 범위를 넓힌다 (버튼 콜백용)."""
+        _set_view(zoom_out(st.session_state[view_key], width, height))
     # 스타일 요소는 모드와 상관없이 항상 두어서 모드를 바꿔도 영상 위치가 밀리지 않게 한다 (도구 막대보다 먼저 둬서 막대와 영상 사이를 띄우지 않는다)
     pan_css = (
         ".nsewdrag{cursor:move !important}.select-outline,.selectionlayer,.outline-controllers{display:none !important}"
@@ -265,17 +262,22 @@ def render_viewer(
     panes = {LAYOUT_SIDE: [(original, None), (image, process_label)], LAYOUT_ORIGINAL: [(original, None)]}.get(
         layout, [(image, process_label)]
     )
-    # 한 장일 때는 상자 폭을 영상 폭에 맞춰 [화면 초기화]가 영상 오른쪽 위에 오게 한다 (나란히는 칸 전체)
+    # 한 장일 때는 상자 폭을 영상 폭에 맞춘다 (나란히는 칸 전체)
     viewer = st.container(gap="xsmall", width="stretch" if len(panes) > 1 else int(config.VIEWER_HEIGHT * width / height))
-    bar = viewer.container(horizontal=True, horizontal_alignment="distribute", vertical_alignment="center")  # 06 5.2: 한 줄
-    tools = bar.container(horizontal=True, vertical_alignment="center", width="content")
+    # 06 5.2: 영상 바로 위 한 줄에 [확대 / 이동 / ROI 그리기] [축소] [화면 초기화], 보기 방식
+    tools = viewer.container(horizontal=True, vertical_alignment="center")
     # 붙은 버튼 묶음으로 도구 막대를 버튼 모양으로 맞춘다. 다시 눌러 선택을 풀면 기본값으로 본다
     mode = tools.segmented_control(
-        "모드", modes, default=MODE_ZOOM, key=mode_key, label_visibility="collapsed", on_change=_mode_changed
+        "모드", modes, default=MODE_ZOOM, key=mode_key, label_visibility="collapsed"
     ) or MODE_ZOOM
+    x0, x1, y0, y1 = view
+    is_full = x1 - x0 >= width - 1e-6 and y1 - y0 >= height - 1e-6  # 전체 보기: 더 넓히거나 옮길 곳이 없다 (06 5.2)
+    tools.button(ZOOM_OUT, key=f"{key}_zoom_out", on_click=_zoom_out, disabled=is_full)
+    tools.button("화면 초기화", key=f"{key}_reset", on_click=_reset)
     if original is not None:  # 보기 방식은 처리를 적용했을 때만 보인다. 처음에는 한 장(처리 결과)
         tools.segmented_control("보기 방식", LAYOUTS, default=LAYOUT_PROCESSED, key=layout_key, label_visibility="collapsed")
-    bar.button("화면 초기화", key=f"{key}_reset", on_click=_reset)
+    if is_full:  # 고장처럼 보이지 않게 안내한다
+        viewer.caption(MSG_ZOOM_FIRST)
 
     chart_key = f"{key}_chart_{mode}_{len(panes)}_{[round(v, 1) for v in view]}_{st.session_state[draw_key]}"
     boxes = []
@@ -291,7 +293,7 @@ def render_viewer(
             config={"displayModeBar": False},  # Plotly 도구 막대를 통째로 숨긴다 (귀퉁이 글자를 가리지 않게)
         )
         boxes = boxes or event["selection"]["box"]
-    legend = _legend(answer_boxes, ai_boxes, roi, draw == "ROI", checked_zones, zone_grid)
+    legend = _legend(answer_boxes, ai_boxes, roi, checked_zones, zone_grid)
     st.markdown(legend or "&nbsp;", unsafe_allow_html=True)  # 06 5.5: 범례 줄은 항상 둔다
 
     if not boxes:
