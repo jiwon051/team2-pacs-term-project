@@ -107,6 +107,21 @@ def test_report_shows_processing_names(monkeypatch):
     assert rows.loc["기준 처리"].iloc[0] == "CLAHE (clip_limit 2.0, tile 8)"
 
 
+def test_processing_names_follow_param_order(monkeypatch):
+    """Firestore가 파라미터를 이름순으로 돌려줘도 05 7.2 표 순서로 쓴다."""
+    clahe = {"algorithm": "clahe", "params": {"tile": 8, "clip_limit": 2.0}}
+    canny = {"algorithm": "canny", "params": {"high": 150, "low": 50, "sigma": 1.0}}
+
+    def with_processing(user, aid):
+        data = report()
+        data["attempt"]["processing"] = [clahe, canny]
+        return data
+
+    app = open_report(monkeypatch, with_processing)
+    rows = app.table[3].value
+    assert rows.loc["사용한 처리"].iloc[0] == "CLAHE (clip_limit 2.0, tile 8) → Canny (low 50, high 150, sigma 1.0)"
+
+
 ROI = {"x": 10, "y": 12, "w": 20, "h": 16}
 CLAHE = {"algorithm": "clahe", "params": {"clip_limit": 2.0, "tile": 8}}
 OTSU = {"algorithm": "otsu", "params": {"blur": 3}}
