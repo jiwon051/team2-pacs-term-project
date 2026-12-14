@@ -8,12 +8,12 @@
 
 ## 팀원
 
-| 이름 | 학번 | GitHub | 담당 |
-|---|---|---|---|
-| | | | 저장소 기본 설정·JCloud 배포·로그인 화면·실습생 목록 화면·결과 표·시연 데이터·AI 추론·임계값 실험, Median |
-| | | | Firebase 설정·DB 공통 모듈·권한·상태 전이·채점·판독 리포트·케이스 목록·배정, Otsu |
-| | | | DICOM 검사·변환·파일 저장·케이스 등록·정답 입력·피드백 대기·피드백 코멘트·완료 업무, Canny |
-| | | | 뷰어·영상처리·ROI·판독 화면·알고리즘 비교 실험, CLAHE |
+| 이름 | GitHub | 담당 |
+|---|---|---|
+| 한지원 | jiwon051 | 저장소 기본 설정·JCloud 배포·로그인 화면·실습생 목록 화면·결과 표·시연 데이터·AI 추론·임계값 실험, Median |
+| 강민아 | 202311397 | Firebase 설정·DB 공통 모듈·권한·상태 전이·채점·판독 리포트·케이스 목록·배정, Otsu |
+| 김려원 | ryeowon0724 | DICOM 검사·변환·파일 저장·케이스 등록·정답 입력·피드백 대기·피드백 코멘트·완료 업무, Canny |
+| 김수아 | snsbsjs | 뷰어·영상처리·ROI·판독 화면·알고리즘 비교 실험, CLAHE |
 
 협업 규칙(브랜치·커밋·PR·리뷰)은 [CONTRIBUTING.md](CONTRIBUTING.md)를 따른다.
 
@@ -27,7 +27,7 @@
 | 영상 저장 | JCloud 서버 폴더 (`PACS_DATA_DIR`) |
 | 영상 처리 | OpenCV (`opencv-python-headless`), pydicom, Pillow |
 | AI | 폐렴 의심 음영 검출: YOLOv8s RSNA Pneumonia (Hugging Face `jayanthapoojary1989/rsna-pneumonia-yolov8s`, 파일 `pytorch_yolov8_model.pt`, 커밋 `caf04c9`) |
-| 배포 | JCloud (micro 인스턴스: RAM 2GiB, vCPU 2, Ubuntu), systemd 서비스 |
+| 배포 | JCloud (student.medium 인스턴스: RAM 4GiB, vCPU 4, Ubuntu 24.04), systemd 서비스 |
 
 ## 목차
 
@@ -116,7 +116,7 @@ pytest
 | 실험 | 명령 | 결과 |
 |---|---|---|
 | 영상처리 알고리즘 비교 | `python experiments/run_all.py` | `experiments/results/` 에 알고리즘별 CSV·비교 그리드 PNG |
-| AI 임계값 비교 | `python scripts/threshold_experiment.py` | 임계값 0.1~0.5별 민감도·특이도·구역 적중률 표 |
+| AI 임계값 비교 | `python scripts/threshold_experiment.py /home/ubuntu/pacs_demo` | 임계값 0.1~0.5별 민감도·특이도·구역 적중률 표 |
 
 ## 7. 시연 데이터 준비
 
@@ -134,7 +134,25 @@ pytest
 | 시연 중 업로드 2 | 시드로 등록하지 않음. 시연에서 케이스 등록 화면으로 직접 올림 |
 | 실습생별 배정 | 모의 판독 리포트 20 (피드백 완료 10 · 채점 완료 10) + 배정 3 + 판독 중 1, 배정하지 않은 케이스 2 |
 
-(작성 예정: 시연용 30케이스 파일 공유 방법, `scripts/seed_demo.py` 실행 방법)
+시연용 파일 공유
+
+| 파일 | 위치 | 받는 곳 |
+|---|---|---|
+| 원본 30케이스 (`cases30.csv` + `.dcm` 30개) | 팀 비공개 드라이브 `team2-pacs-data` | 각자 `C:\pacs_demo\` (서버는 `/home/ubuntu/pacs_demo`) |
+| 시드 뒤 영상 폴더 (`originals/`, `views/` zip) | 같은 드라이브 | 각자 `.env` 의 `PACS_DATA_DIR` 에 푼다 |
+
+시드 실행 (JCloud 서버에서만, 저장소 폴더에서)
+
+1. 다시 시드할 때는 먼저 초기화한다: Firestore에서 `users` 를 뺀 모든 컬렉션과 서버 `PACS_DATA_DIR` 의 `originals/`·`views/`·`results/` 를 비운다. 초기화하지 않고 실행하면 "이미 시드한 데이터가 있습니다. 02 11장대로 초기화한 뒤 다시 실행하세요." 를 출력하고 멈춘다.
+2. 시드를 실행한다. 계정은 같은 이메일이 있으면 새로 만들지 않는다.
+   ```bash
+   python scripts/seed_demo.py /home/ubuntu/pacs_demo
+   ```
+3. AI 결과를 정한 임계값(0.2)으로 다시 계산한다.
+   ```bash
+   python scripts/threshold_experiment.py /home/ubuntu/pacs_demo --apply 0.2
+   ```
+4. 서버의 `originals/`·`views/` 를 zip으로 묶어 드라이브에 올리고, 팀원은 받아서 자기 `PACS_DATA_DIR` 에 푼다.
 
 ## 8. JCloud 배포·재시작·복구
 
@@ -174,10 +192,18 @@ bash scripts/deploy/update.sh
 
 ## 9. 데이터 출처와 이용 조건
 
-- 데이터: RSNA Pneumonia Detection Challenge (Kaggle)
-- 이용 조건: 학술 연구·교육 및 비상업 목적으로 이용할 수 있으며, 출처를 표기해야 한다.
+- 데이터: RSNA Pneumonia Detection Challenge (Kaggle). 원본 영상은 NIH Chest X-ray Dataset에서 왔다.
+- 이용 조건 (RSNA "Pneumonia Detection Challenge Terms of Use and Attribution"): 학술 연구·교육 등의 목적으로 이용할 수 있으며, 영상 속 개인을 식별하거나 연락하려 해서는 안 되고, 데이터를 공유·재배포할 때는 아래 출처를 표기해야 한다.
 - 이 프로젝트: 수업용 · 비상업 · 교육 목적으로 사용한다. 영상은 로그인한 사용자에게만 보이며, 영상·라벨 데이터는 저장소에 포함하지 않는다.
-- 출처 표기 문구: (작성 예정: RSNA "Terms of Use and Attribution" 원문 확인 후 기재)
+
+출처 표기
+
+- NIH Chest X-ray Dataset (데이터 제공: NIH Clinical Center)
+  - https://nihcc.app.box.com/v/ChestXray-NIHCC
+  - Xiaosong Wang, Yifan Peng, Le Lu, Zhiyong Lu, Mohammadhadi Bagheri, Ronald Summers, ChestX-ray8: Hospital-scale Chest X-ray Database and Benchmarks on Weakly-Supervised Classification and Localization of Common Thorax Diseases, IEEE CVPR, pp. 3462-3471, 2017
+- RSNA-STR Pneumonia Detection Challenge (영상 데이터·라벨)
+  - https://www.rsna.org/education/ai-resources-and-training/ai-image-challenge/RSNA-Pneumonia-Detection-Challenge-2018
+  - George Shih, Carol C. Wu, Safwan S. Halabi, Marc D. Kohli, Luciano M. Prevedello, Tessa S. Cook, Arjun Sharma, Judith K. Amorosa, Veronica Arteaga, Maya Galperin-Aizenberg, Ritu R. Gill, Myrna C.B. Godoy, Stephen Hobbs, Jean Jeudy, Archana Laroia, Palmi N. Shah, Dharshan Vummidi, Kavitha Yaddanapudi, Anouk Stein, Augmenting the National Institutes of Health Chest Radiograph Dataset with Expert Annotations of Possible Pneumonia, Radiology: AI, January 30, 2019, https://doi.org/10.1148/ryai.2019180041
 
 ## 10. 외부 자료 활용
 
