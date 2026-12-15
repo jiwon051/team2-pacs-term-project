@@ -61,7 +61,8 @@ def test_report_shows_compare_and_score(monkeypatch):
     metrics = {m.label: (m.value, m.delta) for m in app.metric}
     assert metrics["적중"] == ("1", "우중")
     assert metrics["누락"] == ("1", "좌중")
-    assert metrics["과잉"] == ("0", "")
+    assert metrics["과잉"] == ("0", "없음")
+    assert all(delta for _, delta in metrics.values())  # 카드마다 배지가 있어 높이가 같다 (#127)
     assert ":green-badge[채점 완료]" in markdown
     assert "아직 피드백 코멘트가 없습니다." in [i.value for i in app.info]
 
