@@ -41,6 +41,7 @@ MSG_FEEDBACK_SAVED = "피드백 코멘트를 저장했습니다."
 BASELINE = "원본"
 PROCESSED = "처리됨: {setting}"  # 05 7.1 처리 영상 위 라벨
 NO_PROCESSING = "없음"
+NO_ZONE = "없음"  # 적중·누락·과잉 0개일 때 카드 배지
 REPLAY = "내가 본 설정으로 다시 보기"
 
 logger = logging.getLogger(__name__)
@@ -78,16 +79,16 @@ def info_table(rows: dict, alt: str) -> None:
 
 
 def show_score(score: dict) -> None:
-    """채점 결과 카드."""
+    """채점 결과 카드. 빈 칸에도 배지를 둬서 높이를 맞춘다."""
     ok, perfect = score["label_ok"], score["perfect"]
     with st.container(horizontal=True):
         st.metric("판단", "○" if ok else "×", "맞음" if ok else "틀림",
-                  delta_color="green" if ok else "red", delta_arrow="off", border=True, height="stretch")
+                  delta_color="green" if ok else "red", delta_arrow="off", border=True)
         for key, name, color in (("hit", "적중", "green"), ("miss", "누락", "red"), ("over", "과잉", "orange")):
-            st.metric(name, len(score[key]), zone_names(score[key]) if score[key] else None,
-                      delta_color=color, delta_arrow="off", border=True, height="stretch")
+            st.metric(name, len(score[key]), zone_names(score[key]) if score[key] else NO_ZONE,
+                      delta_color=color, delta_arrow="off", border=True)
         st.metric("완전 정답", "○" if perfect else "×", "판단·구역 모두 맞음" if perfect else "누락·과잉 있음",
-                  delta_color="green" if perfect else "gray", delta_arrow="off", border=True, height="stretch")
+                  delta_color="green" if perfect else "gray", delta_arrow="off", border=True)
     st.caption(f"채점 결과 · {score_text(score)}")
 
 
