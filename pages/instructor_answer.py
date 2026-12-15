@@ -47,7 +47,7 @@ from pacs.storage import load_gray_image
 from ui.common import require_login
 from ui.viewer import render_viewer
 
-st.set_page_config(page_title="정답 입력", layout="wide")
+st.set_page_config(layout="wide")
 
 logger = logging.getLogger(__name__)
 CASES_PAGE = config.HOME_PAGES[ROLE_INSTRUCTOR]
@@ -383,7 +383,6 @@ def main() -> None:
             value=explanation_text,
             height=80,
             disabled=True,
-            key=f"s08_expl_preview_{case_id}",
         )
 
         # 저장 버튼 분기: [정답 확정] (@st.dialog 확인 창) vs [수정 저장]

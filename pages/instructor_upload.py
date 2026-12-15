@@ -11,7 +11,7 @@ from pacs.dicom_io import DicomValidationError
 from pacs.status import InvalidState, PermissionDenied
 from ui.common import require_login
 
-st.set_page_config(page_title="케이스 등록", layout="wide")
+st.set_page_config(layout="wide")
 
 
 def _render_ai_summary(ai_result: dict) -> None:
